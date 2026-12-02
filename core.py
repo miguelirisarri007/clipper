@@ -237,11 +237,72 @@ def summarize_info(info):
 
 
 # ----------------------------------------------------------------- download
-def ytdlp_info(url):
+class YLogger:
+    """repassa as mensagens do yt-dlp para o log do app (assim nada fica 'mudo')"""
+
+    def __init__(self, log=None):
+        self.log = log or (lambda s: None)
+
+    def debug(self, msg):
+        if msg.startswith("[debug]") or msg.startswith("[download]"):
+            return
+        if msg.startswith("["):
+            self.log("   " + msg[:180])
+
+    def info(self, msg):
+        self.debug(msg)
+
+    def warning(self, msg):
+        self.log("   aviso: " + str(msg)[:240])
+
+    def error(self, msg):
+        self.log("   erro: " + str(msg)[:400])
+
+
+def _ytdlp_base(log=None):
+    return {"noplaylist": True, "quiet": False, "no_warnings": False, "noprogress": True,
+            "logger": YLogger(log), "socket_timeout": 30, "retries": 5,
+            "extractor_retries": 3, "color": {"stdout": "never", "stderr": "never"}}
+
+
+def _with_timeout(fn, timeout, check=None, what="operação"):
+    """roda fn numa thread; respeita o botão Parar e um tempo máximo"""
+    import threading
+    box = {}
+
+    def target():
+        try:
+            box["r"] = fn()
+        except BaseException as e:  # noqa
+            box["e"] = e
+    th = threading.Thread(target=target, daemon=True)
+    th.start()
+    t0 = time.time()
+    while th.is_alive():
+        th.join(0.25)
+        if check:
+            check()
+        if timeout and time.time() - t0 > timeout:
+            raise RuntimeError(f"O site demorou demais para responder ({what}). "
+                               "Confira o link, sua internet, ou tente de novo em instantes.")
+    if "e" in box:
+        raise box["e"]
+    return box.get("r")
+
+
+def ytdlp_info(url, log=None, check=None, timeout=180):
     import yt_dlp
-    with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True, "skip_download": True,
-                           "no_warnings": True}) as y:
-        return y.sanitize_info(y.extract_info(url, download=False))
+
+    def go():
+        with yt_dlp.YoutubeDL(dict(_ytdlp_base(log), skip_download=True)) as y:
+            return y.sanitize_info(y.extract_info(url, download=False))
+    try:
+        return _with_timeout(go, timeout, check, "lendo o link")
+    except yt_dlp.utils.DownloadError as e:
+        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "")
+        if "Sign in to confirm" in msg or "not a bot" in msg:
+            msg += "\n(O YouTube pediu verificação. Tente de novo mais tarde ou baixe o vídeo e use 'Arquivo do PC'.)"
+        raise RuntimeError(msg)
 
 
 def ytdlp_download(url, outdir, fmt, name, log, ranges=None, check=None):
@@ -264,13 +325,13 @@ def ytdlp_download(url, outdir, fmt, name, log, ranges=None, check=None):
                     last["p"] = p
                     log(f"   baixando {name}: {p}%")
 
-    opts = {
+    opts = dict(_ytdlp_base(log))
+    opts.update({
         "format": fmt, "outtmpl": str(outdir / f"{name}.%(ext)s"),
-        "merge_output_format": "mp4", "noplaylist": True, "quiet": True,
-        "no_warnings": True, "noprogress": True, "progress_hooks": [hook],
+        "merge_output_format": "mp4", "progress_hooks": [hook],
         "ffmpeg_location": str(Path(ffmpeg_bin()).parent),
         "retries": 10, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
-    }
+    })
     if ranges:
         from yt_dlp.utils import download_range_func
         opts["download_ranges"] = download_range_func(None, ranges)
@@ -1043,7 +1104,7 @@ def run_job(p, ui):
     ui.progress(2)
     if url:
         log("Lendo informações do link...")
-        info = ytdlp_info(url)
+        info = ytdlp_info(url, log, check)
         if info.get("is_live"):
             raise RuntimeError("Essa live ainda está AO VIVO. Espere terminar (virar VOD).")
         meta = summarize_info(info)

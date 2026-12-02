@@ -50,7 +50,25 @@ class Api:
         return res[0] if isinstance(res, (list, tuple)) else res
 
 
+def selftest(url):
+    """Clipado.exe --selftest URL : testa a leitura do link e grava no log.txt"""
+    import core
+    print("SELFTEST inicio", url, flush=True)
+    print("SELFTEST ffmpeg:", core.ffmpeg_bin(), flush=True)
+    t = time.time()
+    try:
+        info = core.ytdlp_info(url, log=lambda s: print(s, flush=True), timeout=150)
+        print("SELFTEST OK:", info.get("title"), "| formatos:", len(info.get("formats") or []),
+              "| jogo:", core.game_at(info), "|", round(time.time() - t, 1), "s", flush=True)
+    except Exception as e:
+        print("SELFTEST FALHOU:", repr(e)[:600], "|", round(time.time() - t, 1), "s", flush=True)
+
+
 def main():
+    if "--selftest" in sys.argv:
+        for u in sys.argv[sys.argv.index("--selftest") + 1:]:
+            selftest(u)
+        return
     port = server.start(int(os.environ.get("CLIPADO_PORT", "0")))
     url = f"http://127.0.0.1:{port}/"
     print(time.strftime("%Y-%m-%d %H:%M:%S"), "Clipado iniciado em", url, flush=True)

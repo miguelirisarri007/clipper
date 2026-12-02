@@ -21,18 +21,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+          pip install yt-dlp-ejs || echo "yt-dlp-ejs indisponivel"
       - name: FFmpeg, Deno e Inno Setup
         shell: pwsh
         run: |
           choco install ffmpeg innosetup -y --no-progress
           choco install deno -y --no-progress
       - name: Montar o programa
-        shell: cmd
-        run: >
-          pyinstaller --noconfirm --windowed --name Clipado --icon icon.ico
-          --add-data "ui;ui" --collect-all faster_whisper --collect-all ctranslate2
-          --collect-all yt_dlp --collect-all chat_downloader --collect-all tokenizers
-          --collect-all webview --collect-all av --collect-all onnxruntime main.py
+        run: python build.py
       - name: Copiar FFmpeg/Deno para o app
         shell: pwsh
         run: |
@@ -49,6 +45,19 @@ jobs:
             if ($c) { Copy-Item $c.FullName "dist\Clipado\bin\$n.exe" }
             elseif ($n -ne "deno") { throw "Nao encontrei $n.exe" }
           }
+      - name: Autoteste do .exe (ler links)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath "dist\Clipado\Clipado.exe" -ArgumentList "--selftest","https://www.youtube.com/watch?v=jNQXAC9IVRw","https://www.twitch.tv/videos/2282414553" -PassThru
+          if (-not $p.WaitForExit(420000)) { $p.Kill(); Write-Host "::warning::autoteste passou do tempo" }
+          $log = "$env:USERPROFILE\Clipado\log.txt"
+          if (Test-Path $log) {
+            $lines = Get-Content $log | Select-Object -Last 40
+            Write-Host ($lines -join "`n")
+            $msg = ($lines | Where-Object { $_ -match "SELFTEST|erro|aviso" }) -join "%0A"
+            Write-Host "::warning::$msg"
+          } else { Write-Host "::warning::sem log.txt" }
       - name: Gerar instalador
         shell: cmd
         run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q instalador.iss'

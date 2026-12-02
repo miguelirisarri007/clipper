@@ -272,7 +272,7 @@ class H(BaseHTTPRequestHandler):
             b = self._body()
             if path == "/api/info":
                 try:
-                    info = core.ytdlp_info(b["url"])
+                    info = core.ytdlp_info(b["url"], timeout=120)
                 except ImportError:
                     return self._json({"error": "yt-dlp não instalado."}, 400)
                 return self._json(core.summarize_info(info))

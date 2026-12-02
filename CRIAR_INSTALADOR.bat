@@ -28,6 +28,7 @@ if errorlevel 1 goto :erro
 
 echo [2/6] Instalando bibliotecas...
 .venv\Scripts\python.exe -m pip install -U -r requirements.txt pyinstaller
+.venv\Scripts\python.exe -m pip install -U yt-dlp-ejs >nul 2>nul
 if errorlevel 1 goto :erro
 
 echo [3/6] Baixando FFmpeg, Deno e Inno Setup (se faltar)...
@@ -48,10 +49,7 @@ if not defined ISCC (
 echo [4/6] Montando o programa...
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name Clipado --icon icon.ico ^
-  --add-data "ui;ui" ^
-  --collect-all faster_whisper --collect-all ctranslate2 --collect-all yt_dlp ^
-  --collect-all chat_downloader --collect-all tokenizers --collect-all webview --collect-all av --collect-all onnxruntime main.py
+.venv\Scripts\python.exe build.py
 if errorlevel 1 goto :erro
 
 echo [5/6] Copiando FFmpeg e Deno para dentro do app...
