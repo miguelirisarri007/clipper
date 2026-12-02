@@ -239,7 +239,8 @@ class H(BaseHTTPRequestHandler):
                 cfg = core.load_config()
                 return self._json({"config": cfg, "out_dir": str(core.OUT_DIR),
                                    "defaults": {"style": core.DEFAULT_STYLE, "audio": core.DEFAULT_AUDIO,
-                                                "export": core.DEFAULT_EXPORT},
+                                                "export": core.DEFAULT_EXPORT, "color": core.DEFAULT_COLOR,
+                                                "fx": core.DEFAULT_FX},
                                    "hooks": core.HOOKS_SEM_CONTEXTO})
             if path == "/api/job":
                 return self._json(JOB.state())
@@ -301,7 +302,8 @@ class H(BaseHTTPRequestHandler):
                         b.pop(k, None)
                     b.pop("task", None)
                     b.pop("target", None)
-                    layout_changed = b.get("layout") != old.get("layout") or b.get("t_in") != old.get("t_in")
+                    layout_changed = (b.get("layout") != old.get("layout") or b.get("t_in") != old.get("t_in")
+                                      or b.get("color") != old.get("color"))
                     old.update(b)
                     core.save_project(old)
                     if layout_changed:
@@ -310,6 +312,11 @@ class H(BaseHTTPRequestHandler):
                 if action == "export":
                     TASKS.add("export", pid)
                     return self._json({"ok": True})
+                if action == "loudness":
+                    return self._json(core.measure_loudness(pid))
+                if action == "cover":
+                    out = core.export_cover(pid, float(b.get("t", 0)))
+                    return self._json({"ok": True, "path": str(out)})
                 if action == "cancel":
                     TASKS.cancel.add(pid)
                     return self._json({"ok": True})
@@ -359,6 +366,11 @@ class H(BaseHTTPRequestHandler):
                 elif t == "folder" and b.get("path"):
                     core.open_path(b["path"])
                 return self._json({"ok": True})
+            if path == "/api/color_default":
+                cfg = core.load_config()
+                cfg["color"] = b
+                core.save_config(cfg)
+                return self._json({"ok": True})
             if path == "/api/style_default":
                 cfg = core.load_config()
                 cfg["style"] = b
@@ -370,9 +382,19 @@ class H(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, 500)
 
 
+class FastServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # o padrão faz busca de DNS reverso (getfqdn), que no Windows pode demorar
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+
 def start(port=0):
     core.APP_DIR.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    srv = FastServer(("127.0.0.1", port), H)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv.server_address[1]

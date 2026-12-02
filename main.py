@@ -1,14 +1,22 @@
 # -*- coding: utf-8 -*-
-"""CortesVirais - abre a janela do app."""
+"""Clipado - abre a janela do app."""
 import os
 import sys
 import time
 import webbrowser
 from pathlib import Path
 
+# versão antiga (CortesVirais): leva cortes e configurações para a pasta nova
+_old, _new = Path.home() / "CortesVirais", Path.home() / "Clipado"
+if _old.is_dir() and not _new.exists():
+    try:
+        _old.rename(_new)
+    except OSError:
+        pass
+
 # app sem console: manda saídas para um log (evita travar bibliotecas que escrevem no console)
 if sys.stdout is None or sys.stderr is None:
-    _log = Path.home() / "CortesVirais" / "log.txt"
+    _log = Path.home() / "Clipado" / "log.txt"
     _log.parent.mkdir(parents=True, exist_ok=True)
     _f = open(_log, "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stdout or _f
@@ -21,36 +29,44 @@ AUDIO_TYPES = ("Áudio (*.mp3;*.wav;*.m4a;*.ogg;*.aac;*.flac)", "Todos os arquiv
 
 
 class Api:
-    """Funções chamadas pela interface (window.pywebview.api.*)."""
-    window = None
+    """Funções chamadas pela interface (window.pywebview.api.*).
+
+    IMPORTANTE: nada de atributos públicos aqui. O pywebview percorre todos os
+    atributos públicos deste objeto; guardar a janela num atributo público fazia
+    ele entrar na janela (window.dom...), que executa JavaScript e esperava a
+    própria página -> o app travava ("Não respondendo").
+    """
+
+    def __init__(self):
+        self._window = None
 
     def pick_file(self, kind="video"):
         import webview
         dlg = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
-        res = self.window.create_file_dialog(dlg, allow_multiple=False,
-                                             file_types=AUDIO_TYPES if kind == "audio" else VIDEO_TYPES)
+        res = self._window.create_file_dialog(dlg, allow_multiple=False,
+                                              file_types=AUDIO_TYPES if kind == "audio" else VIDEO_TYPES)
         if not res:
             return None
         return res[0] if isinstance(res, (list, tuple)) else res
 
 
 def main():
-    port = server.start(int(os.environ.get("CORTESVIRAIS_PORT", "0")))
+    port = server.start(int(os.environ.get("CLIPADO_PORT", "0")))
     url = f"http://127.0.0.1:{port}/"
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), "Clipado iniciado em", url, flush=True)
     try:
         import webview
     except ImportError:
         webbrowser.open(url)
-        print("Aberto no navegador:", url)
         while True:
             time.sleep(3600)
     api = Api()
-    api.window = webview.create_window("CortesVirais", url, js_api=api, width=1440, height=900,
-                                       min_size=(1180, 740), background_color="#EFE7DA")
+    api._window = webview.create_window("Clipado", url, js_api=api, width=1440, height=900,
+                                        min_size=(1180, 740), background_color="#F1E9DE")
     try:
         webview.start(gui="edgechromium" if os.name == "nt" else None, private_mode=False)
     except Exception as e:  # sem WebView2: abre no navegador
-        print("Janela própria indisponível:", e)
+        print("Janela própria indisponível:", e, flush=True)
         webbrowser.open(url)
         while True:
             time.sleep(3600)

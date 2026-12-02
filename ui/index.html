@@ -2,16 +2,16 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<title>CortesVirais</title>
+<title>Clipado</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
+<link rel="icon" href="/ui/logo.png">
 <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
-    <span class="logo"><svg viewBox="0 0 24 24"><path d="M9.6 7.6a3 3 0 1 0-1.4 1.4L10.6 12l-2.4 3a3 3 0 1 0 1.4 1.4L12 13.4l6.6 6.6H21L9.6 7.6ZM6 8a1.4 1.4 0 1 1 0-2.8A1.4 1.4 0 0 1 6 8Zm0 10.8A1.4 1.4 0 1 1 6 16a1.4 1.4 0 0 1 0 2.8ZM21 4h-2.4L13.4 9.2l1.4 1.4L21 4Z"/></svg></span>
-    Cortes<b>Virais</b>
+    <img class="logo" src="/ui/logo.png" alt="">
+    Clipado<b>.</b>
   </div>
   <nav class="tabs">
     <button data-tab="biblioteca" class="active">Biblioteca</button>
@@ -154,6 +154,8 @@
         <span class="crumb" id="edCrumb"></span>
       </div>
       <div class="row gap">
+        <button class="icon-btn" id="edUndo" title="Desfazer (Ctrl+Z)"><i data-i="undo"></i></button>
+        <button class="icon-btn" id="edRedo" title="Refazer (Ctrl+Y)"><i data-i="redo"></i></button>
         <span class="save-st" id="edSave">salvo</span>
         <button class="btn primary" id="edExportTop"><i data-i="export"></i> Exportar</button>
       </div>
@@ -162,6 +164,7 @@
       <nav class="rail">
         <button data-pane="corte" class="active"><i data-i="cut"></i><span>Corte</span></button>
         <button data-pane="enquadrar"><i data-i="frame"></i><span>Enquadrar</span></button>
+        <button data-pane="cor"><i data-i="palette"></i><span>Cor</span></button>
         <button data-pane="legenda"><i data-i="text"></i><span>Legenda</span></button>
         <button data-pane="audio"><i data-i="audio"></i><span>Áudio</span></button>
         <button data-pane="exportar"><i data-i="export"></i><span>Exportar</span></button>
@@ -180,6 +183,15 @@
           </div>
           <p class="muted small-t">Duração: <b id="eDur">—</b> · arraste as alças amarronzadas na timeline ou use <kbd>I</kbd>/<kbd>O</kbd></p>
           <button class="btn ghost small" id="eRestore">Restaurar corte sugerido</button>
+          <div class="sep"></div>
+          <h4>Velocidade</h4>
+          <div class="seg small" id="eSpeed"><button data-v="1">1x</button><button data-v="1.1">1.1x</button><button data-v="1.25">1.25x</button><button data-v="1.5">1.5x</button><button data-v="2">2x</button></div>
+          <p class="hint">Acelerar um pouco (1.1x–1.25x) deixa o corte mais dinâmico sem mudar o tom da voz.</p>
+          <h4>Transição de vídeo</h4>
+          <div class="grid2">
+            <label>Entrar do preto <b id="eVfiV"></b><input type="range" id="eVfi" min="0" max="2" step="0.1"></label>
+            <label>Sair para o preto <b id="eVfoV"></b><input type="range" id="eVfo" min="0" max="2" step="0.1"></label>
+          </div>
           <div class="sep"></div>
           <h4>Organização</h4>
           <label>Streamer<input id="eStreamer"></label>
@@ -208,6 +220,25 @@
           <div class="sep"></div>
           <button class="btn dark small" id="fSaveDefault">Salvar como padrão do streamer</button>
           <button class="btn ghost small" id="fApplyBatch">Aplicar a todos os clipes deste lote</button>
+        </div>
+
+        <!-- COR -->
+        <div class="pane" id="pane-cor">
+          <h3>Cor</h3>
+          <label>Looks prontos</label>
+          <div class="looks" id="cLooks"></div>
+          <label>Brilho <b id="cBriV"></b><input type="range" id="cBri" min="-0.25" max="0.25" step="0.01"></label>
+          <label>Contraste <b id="cConV"></b><input type="range" id="cCon" min="0.6" max="1.6" step="0.01"></label>
+          <label>Saturação <b id="cSatV"></b><input type="range" id="cSat" min="0" max="2" step="0.01"></label>
+          <label>Temperatura <b id="cTmpV"></b><input type="range" id="cTmp" class="temp" min="-1" max="1" step="0.02"></label>
+          <label>Nitidez <b id="cShpV"></b><input type="range" id="cShp" min="0" max="1.5" step="0.05"></label>
+          <label>Vinheta <b id="cVigV"></b><input type="range" id="cVig" min="0" max="1" step="0.02"></label>
+          <p class="hint">A cor vale para câmera e jogo; a legenda não é afetada. Nitidez aparece só no vídeo exportado.</p>
+          <div class="row gap wrap">
+            <button class="btn ghost small" id="cReset">Zerar cor</button>
+            <button class="btn ghost small" id="cDefault">Salvar como padrão</button>
+            <button class="btn ghost small" id="cApplyBatch">Aplicar ao lote</button>
+          </div>
         </div>
 
         <!-- LEGENDA -->
@@ -272,6 +303,14 @@
             <button class="icon-btn" id="aMusicDel" title="Remover"><i data-i="x"></i></button>
           </div>
           <label>Volume da música <b id="aMvV"></b><input type="range" id="aMv" min="0" max="1" step="0.01"></label>
+          <label class="sw"><input type="checkbox" id="aDuck"><span></span>Abaixar a música quando o streamer fala</label>
+          <div class="sep"></div>
+          <h4>Medidor de volume</h4>
+          <div class="meter">
+            <div class="meter-bar"><div class="zone"></div><div id="mNeedle" class="needle hidden"></div></div>
+            <div class="row gap"><b id="mVal" class="grow">— LUFS</b><button class="btn ghost small" id="mGo">Medir</button></div>
+            <p class="hint" id="mHint">TikTok, Reels e Shorts tocam em torno de −14 LUFS. Mede o clipe como ele vai sair (volume, música e ajustes).</p>
+          </div>
           <p class="hint">A prévia toca o áudio com o volume escolhido. Normalização, redução de ruído e fades são aplicados na exportação.</p>
         </div>
 
@@ -284,12 +323,14 @@
             <label>FPS<div class="seg small" id="xFps"><button data-v="30">30</button><button data-v="60">60</button></div></label>
             <label class="sw tall"><input type="checkbox" id="xGpu"><span></span>Placa NVIDIA</label>
           </div>
+          <label class="sw"><input type="checkbox" id="xSrt"><span></span>Salvar legenda .srt junto (para YouTube)</label>
           <p class="path" id="xPath"></p>
           <button class="btn primary big" id="xGo"><i data-i="export"></i> Exportar este clipe</button>
-          <div class="xprog hidden" id="xProg"><div class="bar"><div id="xBar"></div></div><span id="xSt"></span></div>
+          <div class="xprog hidden" id="xProg"><div class="bar"><div id="xBar"></div></div><span id="xSt"></span><button class="icon-btn small" id="xCancel" title="Cancelar"><i data-i="x"></i></button></div>
           <div class="row gap wrap">
             <button class="btn ghost small hidden" id="xShow"><i data-i="folder"></i> Mostrar arquivo</button>
             <button class="btn ghost small" id="xAll">Exportar todos do lote</button>
+            <button class="btn ghost small" id="xCover"><i data-i="image"></i> Salvar capa (quadro atual)</button>
           </div>
           <div class="sep"></div>
           <h4>Texto para postar</h4>

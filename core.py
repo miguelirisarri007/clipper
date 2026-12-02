@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-CortesVirais - motor.
+Clipado - motor.
 Baixa/abre a live, acha os melhores momentos (chat + áudio), cria PROJETOS editáveis
 (um por corte) e renderiza em 9:16 (câmera em cima, jogo embaixo) com legenda
 palavra-por-palavra, ajustes de áudio e música.
@@ -21,7 +21,13 @@ from datetime import datetime
 
 import numpy as np
 
-APP_DIR = Path(os.environ.get("CORTESVIRAIS_HOME", Path.home() / "CortesVirais"))
+APP_DIR = Path(os.environ.get("CLIPADO_HOME", Path.home() / "Clipado"))
+_OLD = Path.home() / "CortesVirais"
+if "CLIPADO_HOME" not in os.environ and _OLD.is_dir() and not APP_DIR.exists():
+    try:  # versão antiga (CortesVirais): leva os cortes e configurações junto
+        _OLD.rename(APP_DIR)
+    except OSError:
+        pass
 WORK_DIR = APP_DIR / "trabalho"
 PROJ_DIR = APP_DIR / "projetos"
 OUT_DIR = APP_DIR / "Cortes"
@@ -74,9 +80,12 @@ DEFAULT_STYLE = {
     "hl": "#FFD400", "outline": 1.0, "y": 0.32, "upper": True, "max_words": 3,
     "pop": True, "offset": 0,
 }
-DEFAULT_AUDIO = {"volume": 1.0, "normalize": True, "denoise": False,
+DEFAULT_AUDIO = {"volume": 1.0, "normalize": True, "denoise": False, "duck": True,
                  "fade_in": 0.0, "fade_out": 0.3, "music": None, "music_vol": 0.15}
-DEFAULT_EXPORT = {"quality": "4K", "fps": 60, "gpu": False}
+DEFAULT_EXPORT = {"quality": "4K", "fps": 60, "gpu": False, "srt": True}
+DEFAULT_COLOR = {"brightness": 0.0, "contrast": 1.0, "saturation": 1.0, "temp": 0.0,
+                 "sharpen": 0.0, "vignette": 0.0, "look": "original"}
+DEFAULT_FX = {"speed": 1.0, "vfade_in": 0.0, "vfade_out": 0.0}
 
 
 # ----------------------------------------------------------------- utilidades
@@ -100,7 +109,7 @@ def ffmpeg_bin(name="ffmpeg"):
         pk = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
         for hit in pk.glob(f"Gyan.FFmpeg*/**/bin/{exe}"):
             return str(hit)
-    raise RuntimeError(f"{name} não encontrado. Reinstale o CortesVirais.")
+    raise RuntimeError(f"{name} não encontrado. Reinstale o Clipado.")
 
 
 def run(cmd, cwd=None):
@@ -531,10 +540,31 @@ def group_words(words, max_words=3, max_chars=18):
     return groups
 
 
-def make_ass(words, t_in, dur, W, H, style, hook=None):
+def _speed(fx):
+    try:
+        return max(0.5, min(2.0, float((fx or {}).get("speed", 1.0))))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _sub_groups(words, style):
     st = dict(DEFAULT_STYLE, **(style or {}))
+    off = float(st.get("offset", 0)) / 1000.0
+    allw = [{"s": w["s"] + off, "e": w["e"] + off, "w": w["w"]} for w in words if w.get("w", "").strip()]
+    groups = group_words(allw, int(st["max_words"]))
+    out = []
+    for gi, g in enumerate(groups):
+        nxt = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else 1e9
+        out.append((g, min(g[-1]["e"] + 0.35, nxt)))
+    return out
+
+
+def make_ass(words, t_in, dur, W, H, style, hook=None, speed=1.0):
+    """dur = duração no vídeo original; o vídeo final dura dur/speed"""
+    st = dict(DEFAULT_STYLE, **(style or {}))
+    odur = dur / speed
     fs = int(W * 0.075 * float(st["size"]))
-    outline = max(1, int(W * 0.0065 * float(st["outline"])))
+    outline = int(round(W * 0.0065 * float(st["outline"])))
     shadow = max(1, int(W * 0.002))
     font = str(st["font"]).replace(",", " ")
     head = [
@@ -551,34 +581,46 @@ def make_ass(words, t_in, dur, W, H, style, hook=None):
     if hk.get("enabled") and hk.get("text"):
         head.append(
             f"Style: Hook,{font},{int(W * 0.05)},{ass_color(hk.get('color', '#161210'))},"
-            f"&H00000000,{ass_color(hk.get('bg', '#F8F4EC'))},&H00000000,-1,0,0,0,100,100,0,0,3,"
+            f"&H00000000,{ass_color(hk.get('bg', '#FCF6F0'))},&H00000000,-1,0,0,0,100,100,0,0,3,"
             f"{int(W * 0.012)},0,8,60,60,{int(H * 0.035)},1")
     head += ["", "[Events]",
              "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     ev = []
     if hk.get("enabled") and hk.get("text"):
-        ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},Hook,,0,0,0,,{_clean(hk['text'], True)}")
+        ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(odur)},Hook,,0,0,0,,{_clean(hk['text'], True)}")
     if st.get("enabled", True):
-        off = float(st.get("offset", 0)) / 1000.0
-        allw = [{"s": w["s"] + off, "e": w["e"] + off, "w": w["w"]}
-                for w in words if w.get("w", "").strip()]
-        groups = group_words(allw, int(st["max_words"]))
         pos = "{\\an5\\pos(" + str(W // 2) + "," + str(int(H * float(st["y"]))) + ")}"
         sc = "\\fscx115\\fscy115" if st.get("pop", True) else ""
         on = "{\\c" + ass_color(st["hl"]) + "&" + sc + "}"
         back = "{\\c" + ass_color(st["color"]) + "&\\fscx100\\fscy100}"
-        for gi, g in enumerate(groups):
-            nxt = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else 1e9
+        for g, gend in _sub_groups(words, st):
             for i, w in enumerate(g):
-                s = w["s"]
-                e = g[i + 1]["s"] if i + 1 < len(g) else min(w["e"] + 0.35, nxt)
-                s, e = max(0.0, s - t_in), min(dur, e - t_in)
+                e = g[i + 1]["s"] if i + 1 < len(g) else gend
+                s, e = max(0.0, (w["s"] - t_in) / speed), min(odur, (e - t_in) / speed)
                 if e - s < 0.02:
                     continue
                 parts = [on + _clean(x["w"], st["upper"]) + back if j == i else _clean(x["w"], st["upper"])
                          for j, x in enumerate(g)]
                 ev.append(f"Dialogue: 0,{_ass_time(s)},{_ass_time(e)},Sub,,0,0,0,,{pos}{' '.join(parts)}")
     return "\n".join(head + ev) + "\n"
+
+
+def make_srt(words, t_in, dur, style, speed=1.0):
+    st = dict(DEFAULT_STYLE, **(style or {}))
+    odur = dur / speed
+
+    def ts(t):
+        ms = int(round(max(0.0, t) * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    out, n = [], 0
+    for g, gend in _sub_groups(words, st):
+        s, e = (g[0]["s"] - t_in) / speed, (gend - t_in) / speed
+        if e <= 0 or s >= odur:
+            continue
+        n += 1
+        txt = " ".join(_clean(w["w"], st["upper"]) for w in g)
+        out.append(f"{n}\n{ts(s)} --> {ts(min(e, odur))}\n{txt}\n")
+    return "\n".join(out)
 
 
 # ----------------------------------------------------------------- render
@@ -607,7 +649,27 @@ def out_size(quality):
     return (2160, 3840) if quality == "4K" else (1080, 1920)
 
 
-def video_filter(layout, vw, vh, W, H, fps, ass_name=None):
+def color_filter(color):
+    """cor/looks (mesmos números da prévia)"""
+    c = dict(DEFAULT_COLOR, **(color or {}))
+    f = []
+    b, ct, s = float(c["brightness"]), float(c["contrast"]), float(c["saturation"])
+    if abs(b) > 1e-3 or abs(ct - 1) > 1e-3 or abs(s - 1) > 1e-3:
+        f.append(f"eq=brightness={b:.3f}:contrast={ct:.3f}:saturation={s:.3f}")
+    t = float(c["temp"])
+    if abs(t) > 1e-3:
+        f.append(f"colorbalance=rs={0.12 * t:.3f}:bs={-0.12 * t:.3f}:rm={0.18 * t:.3f}:"
+                 f"gm={0.03 * t:.3f}:bm={-0.18 * t:.3f}:rh={0.06 * t:.3f}:bh={-0.06 * t:.3f}")
+    sh = float(c["sharpen"])
+    if sh > 1e-3:
+        f.append(f"unsharp=5:5:{sh:.2f}:5:5:0")
+    v = float(c["vignette"])
+    if v > 1e-3:
+        f.append(f"vignette=angle={0.25 + 0.55 * v:.3f}")
+    return f
+
+
+def video_filter(layout, vw, vh, W, H, fps, ass_name=None, color=None, fx=None, out_dur=None):
     split = float(layout.get("split", 0.32))
     cam_h = _even(H * split)
     game_h = H - cam_h
@@ -623,15 +685,29 @@ def video_filter(layout, vw, vh, W, H, fps, ass_name=None):
     else:
         cam_f = (f"scale={W}:{cam_h}:force_original_aspect_ratio=increase,crop={W}:{cam_h},"
                  f"boxblur=20:2,eq=brightness=-0.08,setsar=1")
-    fc = f"[0:v]split=2[a][b];[a]{cam_f}[cam];[b]{game_f}[game];[cam][game]vstack=inputs=2,fps={fps}"
+    chain = ["vstack=inputs=2"]
+    sp = _speed(fx)
+    if abs(sp - 1) > 1e-3:
+        chain.append(f"setpts=PTS/{sp:.4f}")
+    chain.append(f"fps={fps}")
+    chain += color_filter(color)
+    fxd = dict(DEFAULT_FX, **(fx or {}))
+    fi, fo = float(fxd.get("vfade_in") or 0), float(fxd.get("vfade_out") or 0)
     if ass_name:
-        fc += f",ass={ass_name}"
-    return fc + ",format=yuv420p[v]"
+        chain.append(f"ass={ass_name}")
+    if fi > 0:
+        chain.append(f"fade=t=in:st=0:d={fi:.2f}")
+    if fo > 0 and out_dur:
+        chain.append(f"fade=t=out:st={max(0, out_dur - fo):.2f}:d={fo:.2f}")
+    chain.append("format=yuv420p")
+    return f"[0:v]split=2[a][b];[a]{cam_f}[cam];[b]{game_f}[game];[cam][game]{','.join(chain)}[v]"
 
 
-def audio_filter(audio, dur, has_music):
+def audio_filter(audio, out_dur, has_music, speed=1.0, out_label="aout"):
     a = dict(DEFAULT_AUDIO, **(audio or {}))
     chain = []
+    if abs(speed - 1) > 1e-3:
+        chain.append(f"atempo={speed:.4f}")
     if a.get("denoise"):
         chain.append("afftdn=nf=-25")
     chain.append(f"volume={float(a['volume']):.3f}")
@@ -642,17 +718,28 @@ def audio_filter(audio, dur, has_music):
     if fi > 0:
         fades.append(f"afade=t=in:st=0:d={fi:.2f}")
     if fo > 0:
-        fades.append(f"afade=t=out:st={max(0, dur - fo):.2f}:d={fo:.2f}")
+        fades.append(f"afade=t=out:st={max(0, out_dur - fo):.2f}:d={fo:.2f}")
     tail = fades + ["aresample=48000:async=1:first_pts=0"]
     if has_music:
-        return (f"[0:a]{','.join(chain)}[va];[1:a]volume={float(a['music_vol']):.3f},"
-                f"aresample=48000[mu];[va][mu]amix=inputs=2:duration=first:dropout_transition=0:"
-                f"normalize=0,{','.join(tail)}[aout]")
-    return f"[0:a]{','.join(chain + tail)}[aout]"
+        mv = f"[1:a]volume={float(a['music_vol']):.3f},aresample=48000,aformat=channel_layouts=stereo[mu]"
+        if a.get("duck"):
+            return (f"[0:a]{','.join(chain)},aformat=channel_layouts=stereo,asplit=2[va][sc];{mv};"
+                    f"[mu][sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=350[mud];"
+                    f"[va][mud]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                    f"{','.join(tail)}[{out_label}]")
+        return (f"[0:a]{','.join(chain)},aformat=channel_layouts=stereo[va];{mv};"
+                f"[va][mu]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"{','.join(tail)}[{out_label}]")
+    return f"[0:a]{','.join(chain + tail)}[{out_label}]"
+
+
+def _music_path(audio):
+    m = (audio or {}).get("music")
+    return m if m and os.path.exists(m) else None
 
 
 def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, progress=None,
-           check=None):
+           check=None, color=None, fx=None):
     info = probe(src)
     vw, vh = info["width"], info["height"]
     exp = dict(DEFAULT_EXPORT, **(export or {}))
@@ -660,23 +747,24 @@ def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, 
     fps = int(exp["fps"])
     if fps >= 50 and info["fps"] < 45:
         fps = 30
+    sp = _speed(fx)
+    odur = dur / sp
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ass_name = None
     if ass_text:
         ass_name = out_path.stem + ".ass"
         (out_path.parent / ass_name).write_text(ass_text, encoding="utf-8")
-    music = (audio or {}).get("music")
-    music = music if music and os.path.exists(music) else None
+    music = _music_path(audio) if info["has_audio"] else None
 
     cmd = [ffmpeg_bin(), "-y", "-v", "error", "-nostats", "-progress", "pipe:1",
-           "-ss", f"{t_in:.3f}", "-i", str(Path(src).resolve())]
-    if music and info["has_audio"]:
+           "-ss", f"{t_in:.3f}", "-t", f"{dur:.3f}", "-i", str(Path(src).resolve())]
+    if music:
         cmd += ["-stream_loop", "-1", "-i", str(Path(music).resolve())]
-    fc = video_filter(layout, vw, vh, W, H, fps, ass_name)
+    fc = video_filter(layout, vw, vh, W, H, fps, ass_name, color, fx, odur)
     if info["has_audio"]:
-        fc += ";" + audio_filter(audio, dur, bool(music))
-    cmd += ["-t", f"{dur:.3f}", "-filter_complex", fc, "-map", "[v]"]
+        fc += ";" + audio_filter(audio, odur, bool(music), sp)
+    cmd += ["-filter_complex", fc, "-map", "[v]"]
     if info["has_audio"]:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     else:
@@ -687,7 +775,7 @@ def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, 
     else:
         cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high"]
     cmd += ["-r", str(fps), "-g", str(fps * 2), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            "-shortest", out_path.name]
+            "-t", f"{odur:.3f}", out_path.name]
 
     err = tempfile.TemporaryFile()
     try:
@@ -699,12 +787,17 @@ def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, 
                     check()
                 except Cancelled:
                     p.kill()
+                    p.wait()
+                    try:
+                        out_path.unlink()
+                    except OSError:
+                        pass
                     raise
             if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
                 try:
                     us = int(line.split("=")[1])
-                    if progress and dur > 0:
-                        progress(min(99.0, us / 1e6 / dur * 100))
+                    if progress and odur > 0:
+                        progress(min(99.0, us / 1e6 / odur * 100))
                 except ValueError:
                     pass
         p.wait()
@@ -713,7 +806,7 @@ def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, 
             tail = "\n".join(err.read().decode("utf-8", "replace").strip().splitlines()[-12:])
             if exp.get("gpu"):
                 return render(src, t_in, dur, layout, out_path, dict(exp, gpu=False), ass_text,
-                              audio, progress, check)
+                              audio, progress, check, color, fx)
             raise RuntimeError("Falha ao exportar:\n" + tail)
     finally:
         err.close()
@@ -727,12 +820,25 @@ def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, 
     return out_path
 
 
-def render_still(src, t, layout, out_png, width=270):
+def render_still(src, t, layout, out_png, width=270, color=None, ass_text=None):
     info = probe(src)
     W, H = width, _even(width * 16 / 9)
-    fc = video_filter(layout, info["width"], info["height"], W, H, 30)
-    run([ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0, t):.3f}", "-i", str(src),
-         "-filter_complex", fc, "-map", "[v]", "-frames:v", "1", "-q:v", "3", str(out_png)])
+    out_png = Path(out_png)
+    ass_name = None
+    if ass_text:
+        ass_name = out_png.stem + ".ass"
+        (out_png.parent / ass_name).write_text(ass_text, encoding="utf-8")
+    fc = video_filter(layout, info["width"], info["height"], W, H, 30, ass_name, color)
+    try:
+        run([ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0, t):.3f}", "-i", str(Path(src).resolve()),
+             "-filter_complex", fc, "-map", "[v]", "-frames:v", "1", "-q:v", "2", out_png.name],
+            cwd=str(out_png.parent))
+    finally:
+        if ass_name:
+            try:
+                (out_png.parent / ass_name).unlink()
+            except OSError:
+                pass
 
 
 def extract_frame(src, t, png, width=960):
@@ -748,7 +854,7 @@ def make_strip_assets(seg, pdir, dur):
          str(Path(pdir) / "thumbs.jpg")])
     try:
         run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(seg), "-filter_complex",
-             "aformat=channel_layouts=mono,showwavespic=s=2000x160:colors=#8C6243:scale=sqrt",
+             "aformat=channel_layouts=mono,showwavespic=s=2000x160:colors=#8F431A:scale=sqrt",
              "-frames:v", "1", str(Path(pdir) / "wave.png")])
     except RuntimeError:
         pass
@@ -777,7 +883,13 @@ def project_path(pid):
 
 
 def load_project(pid):
-    return json.loads(project_path(pid).read_text(encoding="utf-8"))
+    p = json.loads(project_path(pid).read_text(encoding="utf-8"))
+    p["color"] = dict(DEFAULT_COLOR, **(p.get("color") or {}))
+    p["fx"] = dict(DEFAULT_FX, **(p.get("fx") or {}))
+    p["audio"] = dict(DEFAULT_AUDIO, **(p.get("audio") or {}))
+    p["export"] = dict(DEFAULT_EXPORT, **(p.get("export") or {}))
+    p["style"] = dict(DEFAULT_STYLE, **(p.get("style") or {}))
+    return p
 
 
 def save_project(p):
@@ -804,20 +916,27 @@ def export_project(pid, progress=None, check=None):
     p = load_project(pid)
     seg = PROJ_DIR / pid / p["segment"]
     dur = float(p["t_out"]) - float(p["t_in"])
+    sp = _speed(p["fx"])
     W, H = out_size(p["export"]["quality"])
     has_sub = p["style"].get("enabled") and p.get("words")
     hook = p.get("hook") or {}
-    ass = make_ass(p.get("words", []), p["t_in"], dur, W, H, p["style"], hook) \
+    ass = make_ass(p.get("words", []), p["t_in"], dur, W, H, p["style"], hook, sp) \
         if (has_sub or (hook.get("enabled") and hook.get("text"))) else None
     target = export_target(p)
     old = p.get("exported")
-    render(seg, p["t_in"], dur, p["layout"], target, p["export"], ass, p.get("audio"), progress, check)
+    render(seg, p["t_in"], dur, p["layout"], target, p["export"], ass, p.get("audio"), progress, check,
+           p["color"], p["fx"])
     if old and os.path.normcase(old) != os.path.normcase(str(target)):
-        for ext in (".mp4", ".txt"):
+        for ext in (".mp4", ".txt", ".srt"):
             try:
                 Path(old).with_suffix(ext).unlink()
             except OSError:
                 pass
+    srt = target.with_suffix(".srt")
+    if p["export"].get("srt", True) and has_sub:
+        srt.write_text(make_srt(p["words"], p["t_in"], dur, p["style"], sp), encoding="utf-8")
+    elif srt.exists():
+        srt.unlink()
     post = p.get("post") or {}
     target.with_suffix(".txt").write_text(
         f"TÍTULO:\n{post.get('titulo', '')}\n\nLEGENDA:\n{post.get('legenda', '')}\n\n"
@@ -832,11 +951,50 @@ def export_project(pid, progress=None, check=None):
     return target
 
 
+def export_cover(pid, t):
+    """capa (JPG 1080x1920) do quadro escolhido, com cor, legenda e gancho"""
+    p = load_project(pid)
+    seg = PROJ_DIR / pid / p["segment"]
+    t = max(0.0, min(float(t), p["seg_dur"] - 0.05))
+    hook = p.get("hook") or {}
+    ass = make_ass(p.get("words", []), t, 0.5, 1080, 1920, p["style"], hook)
+    target = export_target(p)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    out = target.with_name(target.stem + "_capa.jpg")
+    render_still(seg, t, p["layout"], out, 1080, p["color"], ass)
+    return out
+
+
+def measure_loudness(pid):
+    """volume final do clipe (LUFS integrado e pico), como vai sair na exportação"""
+    p = load_project(pid)
+    seg = PROJ_DIR / pid / p["segment"]
+    dur = float(p["t_out"]) - float(p["t_in"])
+    sp = _speed(p["fx"])
+    music = _music_path(p["audio"])
+    cmd = [ffmpeg_bin(), "-hide_banner", "-nostats", "-ss", f"{p['t_in']:.3f}", "-t", f"{dur:.3f}",
+           "-i", str(seg)]
+    if music:
+        cmd += ["-stream_loop", "-1", "-i", music]
+    fc = audio_filter(p["audio"], dur / sp, bool(music), sp, "m") + ";[m]ebur128=peak=true[o]"
+    cmd += ["-filter_complex", fc, "-map", "[o]", "-t", f"{dur / sp:.3f}", "-f", "null", "-"]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       creationflags=CREATE_NO_WINDOW)
+    txt = r.stderr
+    summ = txt[txt.rfind("Summary:"):] if "Summary:" in txt else txt
+    mi = re.search(r"I:\s*(-?[\d.]+|-inf)\s*LUFS", summ)
+    mp = re.search(r"Peak:\s*(-?[\d.]+|-inf)\s*dBFS", summ)
+    if not mi:
+        raise RuntimeError("Não consegui medir o volume.")
+    f = lambda m: None if (not m or "inf" in m.group(1)) else float(m.group(1))
+    return {"lufs": f(mi), "peak": f(mp)}
+
+
 def refresh_poster(p):
     d = PROJ_DIR / p["id"]
     try:
         render_still(d / p["segment"], p["t_in"] + min(2.0, (p["t_out"] - p["t_in"]) / 3),
-                     p["layout"], d / "poster.jpg")
+                     p["layout"], d / "poster.jpg", color=p.get("color"))
     except Exception:
         pass
 
@@ -1010,8 +1168,9 @@ def run_job(p, ui):
             "t_in": t_in, "t_out": t_out, "orig_in": t_in, "orig_out": t_out,
             "layout": dict(layout), "words": words, "style": dict(style),
             "hook": {"enabled": bool(hook_text and p.get("hook", True)), "text": hook_text,
-                     "bg": "#F8F4EC", "color": "#161210"},
+                     "bg": "#FCF6F0", "color": "#161210"},
             "audio": dict(DEFAULT_AUDIO), "export": dict(DEFAULT_EXPORT, **(p.get("export") or {})),
+            "color": dict(DEFAULT_COLOR, **(cfg.get("color") or {})), "fx": dict(DEFAULT_FX),
             "post": post_text(c["kind"], " ".join(w["w"] for w in words if t_in <= w["s"] <= t_out),
                               meta["streamer"], game, hook_text),
             "created": time.time(), "exported": None,

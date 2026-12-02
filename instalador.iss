@@ -1,19 +1,19 @@
-; Instalador do CortesVirais (Inno Setup 6)
-#define AppVer "2.0"
+; Instalador do Clipado (Inno Setup 6)
+#define AppVer "3.0"
 
 [Setup]
-AppId={{6F4A2E10-C0DE-4C0F-9A11-C0A7E5F1A2B3}
-AppName=CortesVirais
+AppId={{72E02C11-1A2D-4C1F-8B3A-C11FAD00A0B1}
+AppName=Clipado
 AppVersion={#AppVer}
-AppPublisher=CortesVirais
-DefaultDirName={localappdata}\Programs\CortesVirais
-DefaultGroupName=CortesVirais
+AppPublisher=Clipado
+DefaultDirName={localappdata}\Programs\Clipado
+DefaultGroupName=Clipado
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=instalador
-OutputBaseFilename=CortesVirais_Instalador
+OutputBaseFilename=Clipado_Instalador
 SetupIconFile=icon.ico
-UninstallDisplayIcon={app}\CortesVirais.exe
+UninstallDisplayIcon={app}\Clipado.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -26,11 +26,14 @@ Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos:"
 
 [Files]
-Source: "dist\CortesVirais\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\Clipado\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\CortesVirais"; Filename: "{app}\CortesVirais.exe"
-Name: "{autodesktop}\CortesVirais"; Filename: "{app}\CortesVirais.exe"; Tasks: desktopicon
+Name: "{group}\Clipado"; Filename: "{app}\Clipado.exe"
+Name: "{autodesktop}\Clipado"; Filename: "{app}\Clipado.exe"; Tasks: desktopicon
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Run]
-Filename: "{app}\CortesVirais.exe"; Description: "Abrir o CortesVirais agora"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Clipado.exe"; Description: "Abrir o Clipado agora"; Flags: nowait postinstall skipifsilent

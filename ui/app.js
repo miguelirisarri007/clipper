@@ -1,5 +1,5 @@
 "use strict";
-/* CortesVirais – interface */
+/* Clipado – interface */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -25,6 +25,10 @@ const ICONS = {
   back:'<path d="M11 19 4 12l7-7M20 19l-7-7 7-7"/>', fwd:'<path d="m13 5 7 7-7 7M4 5l7 7-7 7"/>',
   play:'<path d="M7 4v16l13-8z" fill="currentColor"/>', pause:'<path d="M7 4h3v16H7zM14 4h3v16h-3z" fill="currentColor"/>',
   trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  undo:'<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  redo:'<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/>',
+  palette:'<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.9 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1 .8-1.9 1.9-1.9H17a4 4 0 0 0 4-4C21 6.4 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/>',
+  image:'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
   eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
 };
 function icons(root = document) {
@@ -326,14 +330,48 @@ function drawCover(ctx, src, vw, vh, r, dx, dy, dw, dh) {
   if (sw / sh > ta) { const n = sh * ta; sx += (sw - n) / 2; sw = n; } else { const n = sw / ta; sy += (sh - n) / 2; sh = n; }
   try { ctx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh); } catch (e) {}
 }
-function compose(ctx, W, H, src, vw, vh, L) {
+function compose(ctx, W, H, src, vw, vh, L, filt = "") {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
   if (!src || !vw) return;
   const camH = Math.round(H * (L.split || 0.32)), gameH = H - camH;
+  ctx.save(); ctx.filter = filt || "none";
   drawCover(ctx, src, vw, vh, L.game || defaultGameRect(vw, vh, W, gameH), 0, camH, W, gameH);
   if (L.cam) drawCover(ctx, src, vw, vh, L.cam, 0, 0, W, camH);
-  else { ctx.save(); ctx.filter = "blur(10px) brightness(0.9)"; drawCover(ctx, src, vw, vh, [0, 0, 1, 1], -10, -10, W + 20, camH + 20); ctx.restore(); }
+  else { ctx.filter = (filt ? filt + " " : "") + "blur(10px) brightness(0.9)"; drawCover(ctx, src, vw, vh, [0, 0, 1, 1], -10, -10, W + 20, camH + 20); }
+  ctx.restore();
 }
+/* ---- cor (mesmos números do ffmpeg, aproximados no navegador) ---- */
+function colorCss(c) {
+  if (!c) return "";
+  const f = [];
+  if (Math.abs(c.brightness) > 1e-3) f.push(`brightness(${(1 + c.brightness * 1.5).toFixed(3)})`);
+  if (Math.abs(c.contrast - 1) > 1e-3) f.push(`contrast(${c.contrast.toFixed(3)})`);
+  if (Math.abs(c.saturation - 1) > 1e-3) f.push(`saturate(${c.saturation.toFixed(3)})`);
+  return f.join(" ");
+}
+function colorOverlay(ctx, W, H, c) {
+  if (!c) return;
+  if (Math.abs(c.temp) > 1e-3) {
+    ctx.save(); ctx.globalCompositeOperation = "soft-light";
+    ctx.fillStyle = c.temp > 0 ? `rgba(255,128,20,${(0.55 * c.temp).toFixed(3)})` : `rgba(30,110,255,${(-0.55 * c.temp).toFixed(3)})`;
+    ctx.fillRect(0, 0, W, H); ctx.restore();
+  }
+  if (c.vignette > 1e-3) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * (0.62 - 0.3 * c.vignette), W / 2, H / 2, Math.hypot(W, H) / 2);
+    g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, `rgba(0,0,0,${(0.85 * c.vignette).toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+}
+const LOOKS = [
+  {id: "original", n: "Original", v: {brightness: 0, contrast: 1, saturation: 1, temp: 0, sharpen: 0, vignette: 0}},
+  {id: "vibrante", n: "Vibrante", v: {brightness: 0.02, contrast: 1.08, saturation: 1.38, temp: 0.05, sharpen: 0.4, vignette: 0}},
+  {id: "cinema", n: "Cinema", v: {brightness: -0.02, contrast: 1.15, saturation: 0.85, temp: -0.2, sharpen: 0.3, vignette: 0.45}},
+  {id: "quente", n: "Quente", v: {brightness: 0.02, contrast: 1.05, saturation: 1.12, temp: 0.55, sharpen: 0.2, vignette: 0.15}},
+  {id: "frio", n: "Frio", v: {brightness: 0, contrast: 1.06, saturation: 1.0, temp: -0.55, sharpen: 0.2, vignette: 0.15}},
+  {id: "pb", n: "P&B", v: {brightness: 0, contrast: 1.2, saturation: 0, temp: 0, sharpen: 0.4, vignette: 0.3}},
+  {id: "retro", n: "Retrô", v: {brightness: 0.03, contrast: 0.9, saturation: 0.72, temp: 0.4, sharpen: 0, vignette: 0.4}},
+  {id: "nitido", n: "Nítido", v: {brightness: 0, contrast: 1.1, saturation: 1.15, temp: 0, sharpen: 1.0, vignette: 0}},
+];
 function groupWords(words, maxW, maxC = 18) {
   const groups = []; let cur = [];
   for (const w of words) {
@@ -397,6 +435,7 @@ async function openProject(id) {
   p.layout ??= {}; p.layout.split ??= 0.32;
   p.style = {...S.defaults.style, ...p.style}; p.audio = {...S.defaults.audio, ...p.audio}; p.export = {...S.defaults.export, ...p.export};
   p.hook ??= {enabled: false, text: ""}; p.post ??= {};
+  p.color = {...S.defaults.color, ...p.color}; p.fx = {...S.defaults.fx, ...p.fx};
   $("#edEmpty").classList.add("hidden"); $("#ed").classList.add("on");
   setTab("editor");
   vid.src = `/media/${id}/${p.segment}`;
@@ -408,6 +447,7 @@ async function openProject(id) {
   setMusic(p.audio.music);
   FE.L = {cam: p.layout.cam || null, game: p.layout.game || null, split: p.layout.split};
   fillFields(); rebuildGroups(); renderWords(); renderTimeline(); fillClipSelect(); updateExportUI();
+  histReset(); applyRate(); drawLooks(); $("#mVal").textContent = "— LUFS"; $("#mNeedle").classList.add("hidden");
   $("#edSave").textContent = "salvo"; $("#edSave").classList.remove("dirty");
   S.need = true;
 }
@@ -444,9 +484,15 @@ const FIELDS = [
   ["#aVol", "audio.volume", "range", pct, "#aVolV"], ["#aNorm", "audio.normalize", "check"], ["#aDen", "audio.denoise", "check"],
   ["#aFi", "audio.fade_in", "range", v => (+v).toFixed(1) + " s", "#aFiV"], ["#aFo", "audio.fade_out", "range", v => (+v).toFixed(1) + " s", "#aFoV"],
   ["#aMv", "audio.music_vol", "range", pct, "#aMvV"], ["#xGpu", "export.gpu", "check"],
+  ["#aDuck", "audio.duck", "check"], ["#xSrt", "export.srt", "check"],
+  ["#eVfi", "fx.vfade_in", "range", v => (+v).toFixed(1) + " s", "#eVfiV"], ["#eVfo", "fx.vfade_out", "range", v => (+v).toFixed(1) + " s", "#eVfoV"],
+  ["#cBri", "color.brightness", "range", v => (v > 0 ? "+" : "") + Math.round(v * 100), "#cBriV"],
+  ["#cCon", "color.contrast", "range", pct, "#cConV"], ["#cSat", "color.saturation", "range", pct, "#cSatV"],
+  ["#cTmp", "color.temp", "range", v => v == 0 ? "neutra" : (v > 0 ? "quente +" : "fria ") + Math.round(v * 100), "#cTmpV"],
+  ["#cShp", "color.sharpen", "range", pct, "#cShpV"], ["#cVig", "color.vignette", "range", pct, "#cVigV"],
   ["#pTitle", "post.titulo", "text"], ["#pCap", "post.legenda", "text"], ["#pTags", "post.hashtags", "text"],
 ];
-const SEGS = [["#eKind", "kind", String], ["#sWords", "style.max_words", Number], ["#xQ", "export.quality", String], ["#xFps", "export.fps", Number]];
+const SEGS = [["#eKind", "kind", String], ["#eSpeed", "fx.speed", Number], ["#sWords", "style.max_words", Number], ["#xQ", "export.quality", String], ["#xFps", "export.fps", Number]];
 FIELDS.forEach(([sel, path, type, f, lab]) => {
   const el = $(sel);
   el.addEventListener(type === "check" ? "change" : "input", () => {
@@ -465,7 +511,8 @@ function fillFields() {
     if (lab) $(lab).textContent = f(v ?? 0);
   });
   SEGS.forEach(([sel, path]) => segSet(sel, getP(P, path)));
-  $("#eIn").value = fmt(P.t_in); $("#eOut").value = fmt(P.t_out); $("#eDur").textContent = fmt(P.t_out - P.t_in);
+  $("#eIn").value = fmt(P.t_in); $("#eOut").value = fmt(P.t_out); $("#eDur").textContent = durTxt();
+  markLook();
   $("#ePath").textContent = "Será salvo em: " + (P.target || ""); $("#xPath").textContent = P.target || "";
 }
 function afterChange(path) {
@@ -476,18 +523,22 @@ function afterChange(path) {
   if (path === "audio.volume" && gainNode) gainNode.gain.value = P.audio.volume;
   if (path === "audio.music_vol") mus.volume = clamp(P.audio.music_vol, 0, 1);
   if (path === "hook.text" && P.hook.text && !P.hook.enabled) { P.hook.enabled = true; $("#hOn").checked = true; }
+  if (path === "fx.speed") { applyRate(); $("#eDur").textContent = durTxt(); renderTimeline(); }
+  if (path.startsWith("color.")) { P.color.look = ""; markLook(); }
+  if (path.startsWith("audio.") || path.startsWith("fx.")) $("#mVal").textContent = "— LUFS (meça de novo)";
   S.need = true;
 }
 
 /* ---- salvar ---- */
 function markDirty() {
+  if (!S.restoring) histPush();
   S.dirty = true; const s = $("#edSave"); s.textContent = "salvando…"; s.classList.add("dirty");
   clearTimeout(S.saveT); S.saveT = setTimeout(saveNow, 700);
 }
 async function saveNow() {
   const P = S.P; if (!P || !S.dirty) return;
   S.dirty = false; clearTimeout(S.saveT);
-  const body = {}; ["name", "kind", "streamer", "date", "game", "t_in", "t_out", "layout", "style", "hook", "audio", "export", "post", "words"].forEach(k => body[k] = P[k]);
+  const body = {}; EDIT_KEYS.forEach(k => body[k] = P[k]);
   try {
     const j = await api("/api/project/" + P.id, body);
     P.target = j.target; $("#ePath").textContent = "Será salvo em: " + j.target; $("#xPath").textContent = j.target;
@@ -502,7 +553,7 @@ function setInOut(tin, tout, seekTo) {
   const P = S.P, D = P.seg_dur;
   tin = clamp(tin, 0, D - 1); tout = clamp(tout, tin + 1, D);
   P.t_in = +tin.toFixed(2); P.t_out = +tout.toFixed(2);
-  $("#eIn").value = fmt(P.t_in); $("#eOut").value = fmt(P.t_out); $("#eDur").textContent = fmt(P.t_out - P.t_in);
+  $("#eIn").value = fmt(P.t_in); $("#eOut").value = fmt(P.t_out); $("#eDur").textContent = durTxt();
   if (seekTo !== undefined) vid.currentTime = seekTo;
   renderTimeline(); renderWordsState(); markDirty();
 }
@@ -641,7 +692,87 @@ document.addEventListener("keydown", e => {
   else if (e.key === "ArrowLeft") vid.currentTime = Math.max(0, vid.currentTime - (e.shiftKey ? 1 : 1 / 30));
   else if (e.key === "ArrowRight") vid.currentTime = Math.min(S.P.seg_dur, vid.currentTime + (e.shiftKey ? 1 : 1 / 30));
   else if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveNow(); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) { e.preventDefault(); redo(); }
+  else if (e.key === "k" || e.key === "K") pause();
+  else if (e.key === "l" || e.key === "L") play();
+  else if (e.key === "j" || e.key === "J") { vid.currentTime = Math.max(0, vid.currentTime - 2); }
 });
+
+/* ---- desfazer / refazer ---- */
+const EDIT_KEYS = ["name", "kind", "streamer", "date", "game", "t_in", "t_out", "layout", "style", "hook", "audio", "export", "post", "words", "color", "fx"];
+function snap() { const o = {}; EDIT_KEYS.forEach(k => o[k] = S.P[k]); return JSON.stringify(o); }
+function histReset() { clearTimeout(S.histT); S.histT = null; S.hist = [snap()]; S.hi = 0; updUndo(); }
+function histCommit() {
+  clearTimeout(S.histT); S.histT = null; if (!S.P) return;
+  const s = snap(); if (s === S.hist[S.hi]) return;
+  S.hist = S.hist.slice(0, S.hi + 1); S.hist.push(s); if (S.hist.length > 300) S.hist.shift();
+  S.hi = S.hist.length - 1; updUndo();
+}
+function histPush() { clearTimeout(S.histT); S.histT = setTimeout(histCommit, 350); }
+function updUndo() { $("#edUndo").disabled = !(S.hi > 0); $("#edRedo").disabled = !(S.hi < (S.hist?.length || 1) - 1); }
+function applySnap(s) {
+  const P = S.P; Object.assign(P, JSON.parse(s));
+  FE.L = {cam: P.layout.cam || null, game: P.layout.game || null, split: P.layout.split}; FE.draw();
+  fillFields(); setMusic(P.audio.music); rebuildGroups(); renderWords(); renderTimeline(); applyRate();
+  if (gainNode) gainNode.gain.value = P.audio.volume;
+  S.restoring = true; markDirty(); S.restoring = false; S.need = true; updUndo();
+}
+function undo() { if (!S.P) return; if (S.histT) histCommit(); if (S.hi > 0) { S.hi--; applySnap(S.hist[S.hi]); toast("Desfeito"); } }
+function redo() { if (!S.P) return; if (S.histT) histCommit(); if (S.hi < S.hist.length - 1) { S.hi++; applySnap(S.hist[S.hi]); toast("Refeito"); } }
+$("#edUndo").onclick = undo; $("#edRedo").onclick = redo;
+
+/* ---- velocidade ---- */
+function spd() { return clamp(+(S.P?.fx?.speed) || 1, 0.5, 2); }
+function durTxt() { const P = S.P, d = P.t_out - P.t_in, s = spd(); return s === 1 ? fmt(d) : `${fmt(d / s)} (${s}x)`; }
+function applyRate() { vid.playbackRate = spd(); vid.preservesPitch = true; }
+
+/* ---- cor ---- */
+function drawLooks() {
+  const P = S.P; if (!P) return;
+  $("#cLooks").innerHTML = LOOKS.map(l => `<button data-look="${l.id}"><canvas width="120" height="120"></canvas><span>${l.n}</span></button>`).join("");
+  const img = new Image();
+  img.onload = () => $$("#cLooks button").forEach(b => {
+    const l = LOOKS.find(x => x.id === b.dataset.look), cv = b.querySelector("canvas"), x = cv.getContext("2d");
+    const s = Math.min(img.width, img.height * 0.68);
+    x.save(); x.filter = colorCss(l.v) || "none"; x.drawImage(img, (img.width - s) / 2, img.height * 0.32, s, s, 0, 0, 120, 120); x.restore();
+    colorOverlay(x, 120, 120, l.v);
+  });
+  img.src = `/media/${P.id}/poster.jpg?v=${Math.round(P.created || 0)}`;
+  $$("#cLooks button").forEach(b => b.onclick = () => {
+    const l = LOOKS.find(x => x.id === b.dataset.look);
+    Object.assign(P.color, l.v, {look: l.id}); fillFields(); markLook(); S.need = true; markDirty();
+  });
+  markLook();
+}
+function markLook() { $$("#cLooks button").forEach(b => b.classList.toggle("active", b.dataset.look === S.P?.color?.look)); }
+$("#cReset").onclick = () => { Object.assign(S.P.color, LOOKS[0].v, {look: "original"}); fillFields(); markLook(); S.need = true; markDirty(); };
+$("#cDefault").onclick = async () => { await api("/api/color_default", S.P.color); toast("Cor salva como padrão para os próximos cortes"); };
+$("#cApplyBatch").onclick = async () => { await saveNow(); const j = await api(`/api/project/${S.P.id}/apply_batch`, {keys: ["color"]}); toast(`Cor aplicada em ${j.count} clipes`); };
+
+/* ---- medidor de volume ---- */
+$("#mGo").onclick = async () => {
+  const b = $("#mGo"); b.disabled = true; b.textContent = "Medindo…";
+  try {
+    await saveNow();
+    const r = await api(`/api/project/${S.P.id}/loudness`, {});
+    if (r.lufs == null) { $("#mVal").textContent = "sem áudio"; }
+    else {
+      $("#mVal").textContent = `${r.lufs.toFixed(1)} LUFS · pico ${r.peak == null ? "—" : r.peak.toFixed(1) + " dB"}`;
+      const n = $("#mNeedle"); n.classList.remove("hidden"); n.style.left = clamp((r.lufs + 30) / 24 * 100, 0, 100) + "%";
+      $("#mHint").textContent = r.lufs < -17 ? "Baixo para as redes: aumente o volume ou ligue 'Volume padrão das redes'." :
+        r.lufs > -11 ? "Alto demais: pode distorcer. Abaixe o volume." : "Ótimo! Volume no padrão do TikTok, Reels e Shorts.";
+    }
+  } catch (e) { toast("Erro ao medir: " + e.message); }
+  b.disabled = false; b.textContent = "Medir";
+};
+
+/* ---- capa / cancelar ---- */
+$("#xCover").onclick = async () => {
+  try { await saveNow(); const r = await api(`/api/project/${S.P.id}/cover`, {t: vid.currentTime}); toast("Capa salva!"); api("/api/open", {target: "file", path: r.path}); }
+  catch (e) { toast("Erro na capa: " + e.message); }
+};
+$("#xCancel").onclick = () => api(`/api/project/${S.P.id}/cancel`, {}).then(() => toast("Cancelando…"));
 
 /* ---- timeline ---- */
 function renderTimeline() {
@@ -657,7 +788,7 @@ function renderTimeline() {
   if (P.hook?.enabled && P.hook.text) s += `<div class="g hk" style="left:${pc(P.t_in)};width:${(P.t_out - P.t_in) / D * 100}%;top:auto;height:6px;bottom:0;padding:0"></div>`;
   if (P.style.enabled) S.groups.forEach(g => { s += `<div class="g" style="left:${pc(g.start)};width:calc(${(g.end - g.start) / D * 100}% - 2px)">${esc(g.map(w => w.w).join(" "))}</div>`; });
   $("#trkS").innerHTML = s;
-  $("#tTot").textContent = fmt(P.t_out - P.t_in);
+  $("#tTot").textContent = fmt((P.t_out - P.t_in) / spd());
 }
 function tAt(clientX) { const b = $("#tl").getBoundingClientRect(); return clamp((clientX - b.left) / b.width, 0, 1) * S.P.seg_dur; }
 let tlDrag = null;
@@ -690,16 +821,20 @@ function frame() {
     S.need = true;
   }
   $("#ph").style.left = (t / P.seg_dur * 100) + "%";
-  $("#tCur").textContent = fmt(t - P.t_in);
+  $("#tCur").textContent = fmt((t - P.t_in) / spd());
   if (!S.need && !(LM.open)) return;
   S.need = false;
   const W = pv.width, H = pv.height;
-  compose(pctx, W, H, vid.readyState >= 2 ? vid : null, vid.videoWidth, vid.videoHeight, P.layout);
+  compose(pctx, W, H, vid.readyState >= 2 ? vid : null, vid.videoWidth, vid.videoHeight, P.layout, colorCss(P.color));
+  colorOverlay(pctx, W, H, P.color);
   if (P.style.enabled) {
     const g = S.groups.find(g => g.start <= t && t < g.end);
     if (g) { let i = 0; g.forEach((w, j) => { if (w.s <= t) i = j; }); drawSubs(pctx, W, H, g, i, P.style); }
   }
   if (P.hook?.enabled && P.hook.text) drawHook(pctx, W, H, P.hook, P.style.font);
+  const rel = (t - P.t_in) / spd(), od = (P.t_out - P.t_in) / spd(), fi = P.fx.vfade_in, fo = P.fx.vfade_out;
+  let fa = 0; if (fi > 0 && rel < fi) fa = 1 - rel / fi; if (fo > 0 && rel > od - fo) fa = Math.max(fa, 1 - (od - rel) / fo);
+  if (fa > 0 && rel >= 0 && rel <= od) { pctx.fillStyle = `rgba(0,0,0,${clamp(fa, 0, 1)})`; pctx.fillRect(0, 0, W, H); }
   if (t < P.t_in || t > P.t_out) { pctx.fillStyle = "rgba(22,18,16,.55)"; pctx.fillRect(0, 0, W, H); pctx.fillStyle = "#F8F4EC"; pctx.font = "600 22px Segoe UI"; pctx.textAlign = "center"; pctx.fillText("fora do corte", W / 2, H / 2); }
   if (S.pane === "enquadrar" && !vid.paused) FE.draw();
   if (S.pane === "legenda") {
