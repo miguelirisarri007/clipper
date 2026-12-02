@@ -259,7 +259,17 @@ class YLogger:
         self.log("   erro: " + str(msg)[:400])
 
 
+COOKIES_BROWSER = {"v": ""}   # "firefox", "edge", "chrome"... (definido pela interface)
+
+
 def _ytdlp_base(log=None):
+    o = _ytdlp_base_raw(log)
+    if COOKIES_BROWSER["v"]:
+        o["cookiesfrombrowser"] = (COOKIES_BROWSER["v"],)
+    return o
+
+
+def _ytdlp_base_raw(log=None):
     return {"noplaylist": True, "quiet": False, "no_warnings": False, "noprogress": True,
             "logger": YLogger(log), "socket_timeout": 30, "retries": 5,
             "extractor_retries": 3, "color": {"stdout": "never", "stderr": "never"}}
@@ -301,7 +311,12 @@ def ytdlp_info(url, log=None, check=None, timeout=180):
     except yt_dlp.utils.DownloadError as e:
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e)).replace("ERROR: ", "")
         if "Sign in to confirm" in msg or "not a bot" in msg:
-            msg += "\n(O YouTube pediu verificação. Tente de novo mais tarde ou baixe o vídeo e use 'Arquivo do PC'.)"
+            msg = ("O YouTube pediu para confirmar que você não é um robô.\n"
+                   "Solução: em Novo corte > Opções, escolha o navegador onde você está logado no YouTube "
+                   "(Firefox funciona melhor) e tente de novo. Ou baixe o vídeo e use 'Arquivo do PC'.")
+        elif "cookie" in msg.lower() and COOKIES_BROWSER["v"]:
+            msg += ("\n(Não consegui ler o login do navegador. Feche o navegador escolhido e tente de novo, "
+                    "ou escolha outro navegador.)")
         raise RuntimeError(msg)
 
 
@@ -1097,6 +1112,7 @@ def run_job(p, ui):
     """
     log, check = ui.log, ui.check
     cfg = load_config()
+    COOKIES_BROWSER["v"] = (p.get("cookies") or "").strip().lower()
     dur = float(p["duration"])
     url = (p.get("url") or "").strip()
     info = {}

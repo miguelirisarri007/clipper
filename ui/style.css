@@ -126,6 +126,7 @@ main{height:calc(100% - 56px)}
 .card-h.light{color:var(--off)} .pct{margin-left:auto;color:var(--brown4)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .opts{display:grid;grid-template-columns:1fr 1fr;column-gap:16px}
 .stepper{display:flex;margin-top:5px}
 .stepper button{width:38px;border:1px solid var(--line);background:var(--sand);cursor:pointer;font-size:17px}

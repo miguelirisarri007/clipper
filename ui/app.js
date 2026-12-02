@@ -199,7 +199,7 @@ $("#btnReadLink").onclick = async () => {
   if (!/^https?:/i.test(url)) return toast("Cole um link primeiro");
   const b = $("#btnReadLink"); b.disabled = true; b.textContent = "Lendo…";
   try {
-    const i = await api("/api/info", {url});
+    const i = await api("/api/info", {url, cookies: $("#nCookies").value});
     $("#nInfo").classList.remove("hidden");
     $("#nThumb").src = i.thumbnail || "";
     $("#nTitle").textContent = i.title;
@@ -220,7 +220,7 @@ $("#btnGenerate").onclick = async () => {
     n_clips: +$("#nCount").value, duration: +$("#nDur").value, mode: segGet("#nMode"),
     use_chat: $("#nChat").checked, fast: $("#nFast").checked, subs: $("#nSubs").checked, hook: $("#nHook").checked,
     use_saved_layout: $("#nSavedLayout").checked, auto_export: $("#nAuto").checked,
-    model: $("#nModel").value, lang: $("#nLang").value || null, manual: $("#nManual").value,
+    model: $("#nModel").value, cookies: $("#nCookies").value, lang: $("#nLang").value || null, manual: $("#nManual").value,
     streamer: $("#nStreamer").value, date: $("#nDate").value, game: multi ? "" : $("#nGame").value,
     export: {quality: $("#nQuality").value, fps: 60, gpu: !!S.cfg?.last?.export?.gpu},
   };
@@ -895,6 +895,7 @@ window.addEventListener("resize", () => { if (LM.open) { LME.fit(); LME.draw(); 
     const chk = {use_chat: "#nChat", fast: "#nFast", subs: "#nSubs", hook: "#nHook", use_saved_layout: "#nSavedLayout", auto_export: "#nAuto"};
     for (const [k, sel] of Object.entries(chk)) if (k in l) $(sel).checked = !!l[k];
     if (l.model) $("#nModel").value = l.model;
+    if (l.cookies) $("#nCookies").value = l.cookies;
     if ("lang" in l) $("#nLang").value = l.lang || "";
     if (l.export?.quality) $("#nQuality").value = l.export.quality;
   } catch (e) { toast("Falha ao iniciar: " + e.message); }

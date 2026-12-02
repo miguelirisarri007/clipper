@@ -272,6 +272,7 @@ class H(BaseHTTPRequestHandler):
             b = self._body()
             if path == "/api/info":
                 try:
+                    core.COOKIES_BROWSER["v"] = (b.get("cookies") or "").lower()
                     info = core.ytdlp_info(b["url"], timeout=120)
                 except ImportError:
                     return self._json({"error": "yt-dlp não instalado."}, 400)
