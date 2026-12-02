@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>CortesVirais</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"><svg viewBox="0 0 24 24"><path d="M9.6 7.6a3 3 0 1 0-1.4 1.4L10.6 12l-2.4 3a3 3 0 1 0 1.4 1.4L12 13.4l6.6 6.6H21L9.6 7.6ZM6 8a1.4 1.4 0 1 1 0-2.8A1.4 1.4 0 0 1 6 8Zm0 10.8A1.4 1.4 0 1 1 6 16a1.4 1.4 0 0 1 0 2.8ZM21 4h-2.4L13.4 9.2l1.4 1.4L21 4Z"/></svg></span>
+    Cortes<b>Virais</b>
+  </div>
+  <nav class="tabs">
+    <button data-tab="biblioteca" class="active">Biblioteca</button>
+    <button data-tab="novo">Novo corte</button>
+    <button data-tab="editor">Editor</button>
+  </nav>
+  <div class="top-actions">
+    <span id="taskBadge" class="task-badge hidden"></span>
+    <button class="btn light" id="btnOpenCortes"><i data-i="folder"></i> Pasta dos cortes</button>
+  </div>
+</header>
+
+<main>
+<!-- ======================= BIBLIOTECA ======================= -->
+<section id="tab-biblioteca" class="tab active">
+  <aside class="lib-side">
+    <div class="search"><i data-i="search"></i><input id="libSearch" placeholder="Buscar corte, jogo, streamer..."></div>
+    <h4>Streamers</h4>
+    <div id="libStreamers" class="side-list"></div>
+    <h4>Jogos</h4>
+    <div id="libGames" class="chips"></div>
+    <h4>Status</h4>
+    <div class="seg small" id="libStatus">
+      <button data-v="all" class="active">Todos</button><button data-v="ok">Exportados</button><button data-v="draft">Rascunhos</button>
+    </div>
+  </aside>
+  <div class="lib-main">
+    <div class="lib-head">
+      <div>
+        <h1>Seus cortes</h1>
+        <p class="muted" id="libCount">—</p>
+      </div>
+      <div class="row gap">
+        <button class="btn ghost" id="btnLibOpen"><i data-i="folder"></i> Abrir pasta dos cortes</button>
+        <button class="btn primary" data-goto="novo"><i data-i="plus"></i> Novo corte</button>
+      </div>
+    </div>
+    <div id="libGroups"></div>
+  </div>
+</section>
+
+<!-- ======================= NOVO CORTE ======================= -->
+<section id="tab-novo" class="tab">
+  <div class="novo-wrap">
+    <div class="novo-form">
+      <div class="card">
+        <div class="card-h"><span class="num">1</span> Vídeo ou live</div>
+        <div class="row gap">
+          <input id="nUrl" class="grow" placeholder="Cole o link da live/VOD (Twitch, YouTube, Kick) ou escolha um arquivo">
+          <button class="btn dark" id="btnReadLink">Ler link</button>
+          <button class="btn ghost" id="btnPickVideo"><i data-i="file"></i> Arquivo do PC</button>
+        </div>
+        <div id="nInfo" class="info-box hidden">
+          <img id="nThumb" alt="">
+          <div class="grow">
+            <div id="nTitle" class="info-title"></div>
+            <div id="nMeta" class="muted small-t"></div>
+          </div>
+        </div>
+        <div class="grid3">
+          <label>Streamer<input id="nStreamer" placeholder="automático"></label>
+          <label>Data da live<input id="nDate" type="date"></label>
+          <label>Jogo<input id="nGame" placeholder="automático" list="nGames"><datalist id="nGames"></datalist></label>
+        </div>
+        <p class="hint">Os cortes são salvos em <b>Streamer › Data › Jogo</b>. Em lives com troca de jogo (Twitch), cada corte pega o jogo do momento.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="num">2</span> Cortes</div>
+        <div class="grid2">
+          <label>Quantidade
+            <div class="stepper"><button data-step="-1">−</button><input id="nCount" type="number" min="1" max="40" value="5"><button data-step="1">+</button></div>
+          </label>
+          <label>Duração de cada corte <b id="nDurV">35 s</b>
+            <input id="nDur" type="range" min="10" max="90" value="35">
+          </label>
+        </div>
+        <label>Tipo de corte</label>
+        <div class="seg" id="nMode">
+          <button data-v="melhores" class="active"><i data-i="fire"></i> Melhores momentos</button>
+          <button data-v="sem_contexto"><i data-i="q"></i> Sem contexto</button>
+          <button data-v="ambos">Os dois</button>
+        </div>
+        <p class="hint" id="nModeHint">Começa antes do pico e termina depois da reação do chat.</p>
+        <label>Momentos manuais (opcional)<input id="nManual" placeholder="ex: 1:23:45, 2:05:10"></label>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="num">3</span> Opções</div>
+        <div class="opts">
+          <label class="sw"><input type="checkbox" id="nChat" checked><span></span>Usar o chat para achar os momentos</label>
+          <label class="sw"><input type="checkbox" id="nFast" checked><span></span>Modo rápido (baixa só os trechos)</label>
+          <label class="sw"><input type="checkbox" id="nSubs" checked><span></span>Gerar legendas automáticas</label>
+          <label class="sw"><input type="checkbox" id="nHook" checked><span></span>Frase-gancho nos "sem contexto"</label>
+          <label class="sw"><input type="checkbox" id="nSavedLayout" checked><span></span>Usar enquadramento salvo do streamer</label>
+          <label class="sw"><input type="checkbox" id="nAuto"><span></span>Exportar tudo automaticamente</label>
+        </div>
+        <div class="grid3">
+          <label>Precisão da legenda
+            <select id="nModel"><option value="small">Rápida</option><option value="medium">Boa</option><option value="large-v3">Máxima (lenta)</option></select>
+          </label>
+          <label>Idioma
+            <select id="nLang"><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="">Automático</option></select>
+          </label>
+          <label>Exportar em
+            <select id="nQuality"><option value="4K">4K (2160×3840)</option><option value="1080p">1080p</option></select>
+          </label>
+        </div>
+      </div>
+      <button class="btn primary big" id="btnGenerate"><i data-i="spark"></i> Gerar cortes</button>
+    </div>
+
+    <div class="novo-run card dark-card">
+      <div class="card-h light">Progresso <span id="runPct" class="pct">0%</span></div>
+      <div class="bar"><div id="runBar"></div></div>
+      <pre id="runLog">Aguardando… Cole um link ou escolha um arquivo e clique em "Gerar cortes".</pre>
+      <div class="row gap">
+        <button class="btn light hidden" id="btnRunOpen"><i data-i="edit"></i> Abrir no editor</button>
+        <button class="btn ghost-light hidden" id="btnRunCancel">Parar</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= EDITOR ======================= -->
+<section id="tab-editor" class="tab">
+  <div class="ed-empty" id="edEmpty">
+    <div>
+      <h2>Nenhum clipe aberto</h2>
+      <p class="muted">Abra um corte pela Biblioteca ou crie novos em "Novo corte".</p>
+      <button class="btn primary" data-goto="biblioteca">Ir para a Biblioteca</button>
+    </div>
+  </div>
+  <div class="ed" id="ed">
+    <div class="ed-top">
+      <div class="row gap">
+        <button class="icon-btn" id="edPrev" title="Clipe anterior"><i data-i="left"></i></button>
+        <select id="edClip"></select>
+        <button class="icon-btn" id="edNext" title="Próximo clipe"><i data-i="right"></i></button>
+        <span class="crumb" id="edCrumb"></span>
+      </div>
+      <div class="row gap">
+        <span class="save-st" id="edSave">salvo</span>
+        <button class="btn primary" id="edExportTop"><i data-i="export"></i> Exportar</button>
+      </div>
+    </div>
+    <div class="ed-body">
+      <nav class="rail">
+        <button data-pane="corte" class="active"><i data-i="cut"></i><span>Corte</span></button>
+        <button data-pane="enquadrar"><i data-i="frame"></i><span>Enquadrar</span></button>
+        <button data-pane="legenda"><i data-i="text"></i><span>Legenda</span></button>
+        <button data-pane="audio"><i data-i="audio"></i><span>Áudio</span></button>
+        <button data-pane="exportar"><i data-i="export"></i><span>Exportar</span></button>
+      </nav>
+
+      <div class="panel">
+        <!-- CORTE -->
+        <div class="pane active" id="pane-corte">
+          <h3>Corte</h3>
+          <label>Nome do arquivo<input id="eName" placeholder="automático"></label>
+          <label>Tipo</label>
+          <div class="seg" id="eKind"><button data-v="melhor">Melhor momento</button><button data-v="sem_contexto">Sem contexto</button></div>
+          <div class="grid2">
+            <label>Início<div class="nudge"><button data-n="in:-0.5">−</button><input id="eIn"><button data-n="in:0.5">+</button></div></label>
+            <label>Fim<div class="nudge"><button data-n="out:-0.5">−</button><input id="eOut"><button data-n="out:0.5">+</button></div></label>
+          </div>
+          <p class="muted small-t">Duração: <b id="eDur">—</b> · arraste as alças amarronzadas na timeline ou use <kbd>I</kbd>/<kbd>O</kbd></p>
+          <button class="btn ghost small" id="eRestore">Restaurar corte sugerido</button>
+          <div class="sep"></div>
+          <h4>Organização</h4>
+          <label>Streamer<input id="eStreamer"></label>
+          <div class="grid2">
+            <label>Data<input id="eDate" type="date"></label>
+            <label>Jogo<input id="eGame"></label>
+          </div>
+          <p class="path" id="ePath"></p>
+          <div class="sep"></div>
+          <button class="btn danger small" id="eDelete">Excluir este clipe</button>
+        </div>
+
+        <!-- ENQUADRAR -->
+        <div class="pane" id="pane-enquadrar">
+          <h3>Enquadrar</h3>
+          <p class="muted small-t">Arraste sobre o quadro para marcar. Mova pelo meio, redimensione pelos cantos.</p>
+          <div class="seg" id="fTool"><button data-v="cam" class="active"><span class="dot cam"></span>Câmera</button><button data-v="game"><span class="dot game"></span>Jogo</button></div>
+          <div class="rect-wrap"><canvas id="fCanvas"></canvas></div>
+          <div class="row gap wrap">
+            <button class="btn ghost small" id="fNoCam">Sem câmera</button>
+            <button class="btn ghost small" id="fAutoGame">Jogo automático</button>
+          </div>
+          <label>Altura da câmera <b id="fSplitV">32%</b> · jogo <b id="fGameV">68%</b>
+            <input id="fSplit" type="range" min="0.18" max="0.5" step="0.01" value="0.32">
+          </label>
+          <div class="sep"></div>
+          <button class="btn dark small" id="fSaveDefault">Salvar como padrão do streamer</button>
+          <button class="btn ghost small" id="fApplyBatch">Aplicar a todos os clipes deste lote</button>
+        </div>
+
+        <!-- LEGENDA -->
+        <div class="pane" id="pane-legenda">
+          <h3>Legenda</h3>
+          <label class="sw"><input type="checkbox" id="sOn"><span></span>Mostrar legenda</label>
+          <label>Estilos prontos</label>
+          <div class="presets" id="sPresets"></div>
+          <div class="grid2">
+            <label>Fonte
+              <select id="sFont">
+                <option>Arial Black</option><option>Impact</option><option>Segoe UI Black</option>
+                <option>Bahnschrift</option><option>Verdana</option><option>Trebuchet MS</option><option>Montserrat Black</option>
+              </select>
+            </label>
+            <label>Palavras por vez
+              <div class="seg small" id="sWords"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button></div>
+            </label>
+          </div>
+          <div class="grid2">
+            <label>Cor do texto<input type="color" id="sColor"></label>
+            <label>Cor do destaque<input type="color" id="sHl"></label>
+          </div>
+          <label>Tamanho <b id="sSizeV"></b><input type="range" id="sSize" min="0.6" max="1.6" step="0.05"></label>
+          <label>Contorno <b id="sOutV"></b><input type="range" id="sOut" min="0" max="2.5" step="0.1"></label>
+          <label>Posição vertical <b id="sYV"></b><input type="range" id="sY" min="0.08" max="0.92" step="0.005"></label>
+          <div class="row gap wrap">
+            <button class="btn ghost small" id="sYSplit">Na divisão câmera/jogo</button>
+            <label class="sw inline"><input type="checkbox" id="sUpper"><span></span>MAIÚSCULAS</label>
+            <label class="sw inline"><input type="checkbox" id="sPop"><span></span>Efeito pop</label>
+          </div>
+          <label>Sincronia <b id="sOffV"></b><input type="range" id="sOff" min="-800" max="800" step="20"></label>
+          <div class="sep"></div>
+          <h4>Frase-gancho (topo)</h4>
+          <label class="sw"><input type="checkbox" id="hOn"><span></span>Mostrar frase-gancho</label>
+          <div class="row gap"><input id="hText" class="grow" placeholder="ESPERA O FINAL..."><select id="hPreset" title="Sugestões"></select></div>
+          <div class="sep"></div>
+          <h4>Texto falado <span class="muted small-t">(clique = ir até a palavra · duplo clique = editar)</span></h4>
+          <div class="words" id="sWordsList"></div>
+          <div class="row gap wrap">
+            <button class="btn ghost small" id="sRetrans"><i data-i="spark"></i> Refazer legenda</button>
+            <button class="btn ghost small" id="sStyleDefault">Salvar estilo como padrão</button>
+            <button class="btn ghost small" id="sApplyBatch">Aplicar estilo ao lote</button>
+          </div>
+        </div>
+
+        <!-- AUDIO -->
+        <div class="pane" id="pane-audio">
+          <h3>Áudio</h3>
+          <label>Volume do clipe <b id="aVolV"></b><input type="range" id="aVol" min="0" max="2" step="0.05"></label>
+          <label class="sw"><input type="checkbox" id="aNorm"><span></span>Volume padrão das redes (−14 LUFS)</label>
+          <label class="sw"><input type="checkbox" id="aDen"><span></span>Reduzir ruído de fundo</label>
+          <div class="grid2">
+            <label>Fade in <b id="aFiV"></b><input type="range" id="aFi" min="0" max="3" step="0.1"></label>
+            <label>Fade out <b id="aFoV"></b><input type="range" id="aFo" min="0" max="3" step="0.1"></label>
+          </div>
+          <div class="sep"></div>
+          <h4>Música de fundo</h4>
+          <div class="music" id="aMusicBox">
+            <i data-i="music"></i><span id="aMusicName" class="grow muted">Nenhuma</span>
+            <button class="btn ghost small" id="aMusicPick">Escolher</button>
+            <button class="icon-btn" id="aMusicDel" title="Remover"><i data-i="x"></i></button>
+          </div>
+          <label>Volume da música <b id="aMvV"></b><input type="range" id="aMv" min="0" max="1" step="0.01"></label>
+          <p class="hint">A prévia toca o áudio com o volume escolhido. Normalização, redução de ruído e fades são aplicados na exportação.</p>
+        </div>
+
+        <!-- EXPORTAR -->
+        <div class="pane" id="pane-exportar">
+          <h3>Exportar</h3>
+          <label>Resolução</label>
+          <div class="seg" id="xQ"><button data-v="1080p">1080p</button><button data-v="4K">4K · 2160×3840</button></div>
+          <div class="grid2">
+            <label>FPS<div class="seg small" id="xFps"><button data-v="30">30</button><button data-v="60">60</button></div></label>
+            <label class="sw tall"><input type="checkbox" id="xGpu"><span></span>Placa NVIDIA</label>
+          </div>
+          <p class="path" id="xPath"></p>
+          <button class="btn primary big" id="xGo"><i data-i="export"></i> Exportar este clipe</button>
+          <div class="xprog hidden" id="xProg"><div class="bar"><div id="xBar"></div></div><span id="xSt"></span></div>
+          <div class="row gap wrap">
+            <button class="btn ghost small hidden" id="xShow"><i data-i="folder"></i> Mostrar arquivo</button>
+            <button class="btn ghost small" id="xAll">Exportar todos do lote</button>
+          </div>
+          <div class="sep"></div>
+          <h4>Texto para postar</h4>
+          <label>Título <button class="copy" data-copy="pTitle">copiar</button><input id="pTitle"></label>
+          <label>Legenda <button class="copy" data-copy="pCap">copiar</button><textarea id="pCap" rows="3"></textarea></label>
+          <label>Hashtags <button class="copy" data-copy="pTags">copiar</button><textarea id="pTags" rows="2"></textarea></label>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="stage-inner">
+          <canvas id="pv" width="540" height="960"></canvas>
+          <div class="stage-tag">9:16 · prévia</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="timeline">
+      <div class="tl-ctrl">
+        <div class="row gap">
+          <button class="icon-btn" id="tBack" title="−2s"><i data-i="back"></i></button>
+          <button class="play" id="tPlay" title="Play (espaço)"><i data-i="play"></i></button>
+          <button class="icon-btn" id="tFwd" title="+2s"><i data-i="fwd"></i></button>
+          <span class="tc"><b id="tCur">00:00.0</b> / <span id="tTot">00:00.0</span></span>
+        </div>
+        <div class="row gap">
+          <button class="btn ghost small" id="tSetIn">Início aqui <kbd>I</kbd></button>
+          <button class="btn ghost small" id="tSetOut">Fim aqui <kbd>O</kbd></button>
+          <label class="sw inline"><input type="checkbox" id="tLoop" checked><span></span>Repetir</label>
+        </div>
+      </div>
+      <div class="tl-body">
+        <div class="tl-labels"><div>Tempo</div><div><i data-i="cut"></i>Vídeo</div><div><i data-i="audio"></i>Áudio</div><div><i data-i="text"></i>Legenda</div></div>
+        <div class="tl-tracks" id="tl">
+          <div class="ruler" id="tRuler"></div>
+          <div class="trk trk-v" id="trkV"></div>
+          <div class="trk trk-a" id="trkA"></div>
+          <div class="trk trk-s" id="trkS"></div>
+          <div class="dim l" id="dimL"></div>
+          <div class="dim r" id="dimR"></div>
+          <div class="sel" id="sel"><span class="h l" id="hL"></span><span class="h r" id="hR"></span></div>
+          <div class="ph" id="ph"><span></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<!-- modal de enquadramento durante a geração -->
+<div class="modal hidden" id="lm">
+  <div class="modal-box">
+    <div class="modal-h">
+      <div><h2>Onde está a câmera e o jogo?</h2>
+      <p class="muted">Arraste sobre a imagem. Isso fica salvo para as próximas lives desse streamer.</p></div>
+    </div>
+    <div class="modal-body">
+      <div>
+        <div class="seg" id="lmTool"><button data-v="cam" class="active"><span class="dot cam"></span>Câmera</button><button data-v="game"><span class="dot game"></span>Jogo (opcional)</button></div>
+        <canvas id="lmCanvas"></canvas>
+        <div class="row gap">
+          <button class="btn ghost small" id="lmNoCam">Não tem câmera</button>
+          <button class="btn ghost small" id="lmAutoGame">Jogo automático</button>
+          <button class="btn ghost small hidden" id="lmSaved">Usar o salvo</button>
+          <label class="grow">Altura da câmera <b id="lmSplitV">32%</b><input type="range" id="lmSplit" min="0.18" max="0.5" step="0.01" value="0.32"></label>
+        </div>
+      </div>
+      <div class="lm-prev"><canvas id="lmPrev" width="270" height="480"></canvas><span class="muted small-t">resultado</span></div>
+    </div>
+    <div class="modal-f">
+      <button class="btn ghost" id="lmCancel">Cancelar geração</button>
+      <button class="btn primary" id="lmOk">Confirmar</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<video id="vid" preload="auto" playsinline crossorigin="anonymous"></video>
+<audio id="mus" preload="auto" loop></audio>
+<script src="/ui/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+yt-dlp[default]
+chat-downloader
+faster-whisper
+numpy
+pywebview

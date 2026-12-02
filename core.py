@@ -1,0 +1,1025 @@
+# -*- coding: utf-8 -*-
+"""
+CortesVirais - motor.
+Baixa/abre a live, acha os melhores momentos (chat + áudio), cria PROJETOS editáveis
+(um por corte) e renderiza em 9:16 (câmera em cima, jogo embaixo) com legenda
+palavra-por-palavra, ajustes de áudio e música.
+"""
+import os
+import re
+import sys
+import json
+import math
+import time
+import uuid
+import random
+import shutil
+import tempfile
+import subprocess
+from pathlib import Path
+from datetime import datetime
+
+import numpy as np
+
+APP_DIR = Path(os.environ.get("CORTESVIRAIS_HOME", Path.home() / "CortesVirais"))
+WORK_DIR = APP_DIR / "trabalho"
+PROJ_DIR = APP_DIR / "projetos"
+OUT_DIR = APP_DIR / "Cortes"
+CONFIG_FILE = APP_DIR / "config.json"
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+# ffmpeg/deno que vêm junto do app ficam em "bin"
+for _b in (HERE / "bin", Path(sys.executable).resolve().parent / "bin"):
+    if _b.is_dir():
+        os.environ["PATH"] = str(_b) + os.pathsep + os.environ.get("PATH", "")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+HYPE_WORDS = [
+    "kkk", "kkkk", "kkkkk", "hahaha", "rsrs", "lol", "lmao", "lmfao", "omg", "pog",
+    "poggers", "pogchamp", "kekw", "lul", "clip", "clipa", "clipou", "!clip", "caralho",
+    "nossa", "mds", "meu deus", "absurdo", "insano", "brabo", "monstro", "cringe",
+    "sheesh", "gg", "goat", "pqp", "slk", "socorro", "morri", "kek",
+]
+CONFUSION_WORDS = [
+    "?", "??", "???", "oq", "o que", "oque", "q isso", "que isso", "what", "wtf", "huh",
+    "hã", "ue", "ué", "entendi nada", "nao entendi", "não entendi", "como assim",
+    "explica", "contexto", "????",
+]
+HOOKS_SEM_CONTEXTO = [
+    "NINGUÉM ENTENDEU O QUE ACONTECEU AQUI",
+    "ASSISTE ATÉ O FINAL...",
+    "ALGUÉM ME EXPLICA ISSO??",
+    "EU AINDA NÃO ENTENDI",
+    "ESPERA O FINAL",
+    "O QUE ELE QUIS DIZER COM ISSO??",
+    "O CHAT FICOU SEM ENTENDER NADA",
+]
+TITULOS_MELHORES = [
+    "Ele não esperava por isso", "O chat foi à loucura", "Momento mais insano da live",
+    "Ninguém acreditou nisso", "Esse momento foi histórico",
+]
+HASHTAGS_BASE = ["#cortes", "#clips", "#live", "#streamer", "#gamer", "#fyp",
+                 "#foryou", "#viral", "#paravoce", "#twitch", "#reels", "#shorts"]
+HASHTAGS_SEM_CONTEXTO = ["#semcontexto", "#oqueaconteceu", "#ninguementendeu"]
+GENERIC_CATEGORIES = {
+    "gaming", "entertainment", "people & blogs", "comedy", "sports", "music", "education",
+    "film & animation", "howto & style", "news & politics", "science & technology",
+    "travel & events", "autos & vehicles", "pets & animals", "nonprofits & activism",
+}
+
+DEFAULT_STYLE = {
+    "enabled": True, "font": "Arial Black", "size": 1.0, "color": "#FFFFFF",
+    "hl": "#FFD400", "outline": 1.0, "y": 0.32, "upper": True, "max_words": 3,
+    "pop": True, "offset": 0,
+}
+DEFAULT_AUDIO = {"volume": 1.0, "normalize": True, "denoise": False,
+                 "fade_in": 0.0, "fade_out": 0.3, "music": None, "music_vol": 0.15}
+DEFAULT_EXPORT = {"quality": "4K", "fps": 60, "gpu": False}
+
+
+# ----------------------------------------------------------------- utilidades
+class Cancelled(Exception):
+    pass
+
+
+def ffmpeg_bin(name="ffmpeg"):
+    exe = name + (".exe" if os.name == "nt" else "")
+    exe_dir = Path(sys.executable).resolve().parent
+    cands = [HERE / "bin" / exe, HERE / exe, exe_dir / "bin" / exe, exe_dir / exe]
+    if os.name == "nt":
+        cands.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / exe)
+    for cand in cands:
+        if cand.exists():
+            return str(cand)
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":
+        pk = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+        for hit in pk.glob(f"Gyan.FFmpeg*/**/bin/{exe}"):
+            return str(hit)
+    raise RuntimeError(f"{name} não encontrado. Reinstale o CortesVirais.")
+
+
+def run(cmd, cwd=None):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+    if p.returncode != 0:
+        tail = "\n".join(p.stderr.strip().splitlines()[-12:])
+        raise RuntimeError(f"Falha no {Path(cmd[0]).stem}:\n{tail}")
+    return p.stdout
+
+
+def probe(path):
+    out = run([ffmpeg_bin("ffprobe"), "-v", "error", "-show_entries",
+               "stream=codec_type,width,height,avg_frame_rate:format=duration",
+               "-of", "json", str(path)])
+    j = json.loads(out)
+    info = {"duration": float(j.get("format", {}).get("duration", 0) or 0),
+            "width": 0, "height": 0, "fps": 30.0, "has_audio": False}
+    for s in j.get("streams", []):
+        if s.get("codec_type") == "video" and not info["width"]:
+            info["width"], info["height"] = int(s["width"]), int(s["height"])
+            try:
+                n, d = s.get("avg_frame_rate", "30/1").split("/")
+                info["fps"] = float(n) / float(d) if float(d) else 30.0
+            except Exception:
+                pass
+        if s.get("codec_type") == "audio":
+            info["has_audio"] = True
+    return info
+
+
+def safe_name(s, maxlen=60):
+    s = re.sub(r'[\\/:*?"<>|\n\r\t]+', " ", str(s or "")).strip().strip(".")
+    s = re.sub(r"\s+", " ", s)
+    return s[:maxlen].strip() or "Sem nome"
+
+
+def hms(t):
+    t = int(max(0, t))
+    return f"{t // 3600}h{(t % 3600) // 60:02d}m{t % 60:02d}s"
+
+
+def parse_time(s):
+    s = str(s).strip().lower()
+    if not s:
+        return None
+    m = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s?)?", s)
+    if m and any(m.groups()) and not s.isdigit():
+        h, mi, se = (int(x) if x else 0 for x in m.groups())
+        return h * 3600 + mi * 60 + se
+    try:
+        parts = [float(p) for p in s.split(":")]
+    except ValueError:
+        return None
+    t = 0.0
+    for p in parts:
+        t = t * 60 + p
+    return t
+
+
+def load_config():
+    try:
+        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def open_path(path):
+    path = str(path)
+    if not os.path.exists(path):
+        os.makedirs(path, exist_ok=True)
+    if os.name == "nt":
+        os.startfile(path)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+# ----------------------------------------------------------------- metadados
+def live_date(info):
+    d = info.get("upload_date") or info.get("release_date")
+    if d and len(d) == 8:
+        return f"{d[:4]}-{d[4:6]}-{d[6:]}"
+    ts = info.get("release_timestamp") or info.get("timestamp")
+    if ts:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def game_at(info, t=None):
+    """jogo do momento: capítulos da Twitch (troca de jogo) > campo game > categoria"""
+    chs = info.get("chapters") or []
+    if t is not None:
+        for c in chs:
+            if (c.get("start_time") or 0) <= t < (c.get("end_time") or 1e12) and c.get("title"):
+                return str(c["title"])
+    if info.get("game"):
+        return str(info["game"])
+    for c in info.get("categories") or []:
+        if c and c.lower() not in GENERIC_CATEGORIES:
+            return str(c)
+    if chs and chs[0].get("title"):
+        return str(chs[0]["title"])
+    return ""
+
+
+def summarize_info(info):
+    return {
+        "title": info.get("title") or "",
+        "streamer": info.get("uploader") or info.get("channel") or info.get("creator") or "",
+        "date": live_date(info),
+        "game": game_at(info),
+        "duration": info.get("duration") or 0,
+        "thumbnail": info.get("thumbnail") or "",
+        "is_live": bool(info.get("is_live")),
+        "site": info.get("extractor_key") or "",
+        "games": sorted({c.get("title") for c in (info.get("chapters") or []) if c.get("title")}),
+    }
+
+
+# ----------------------------------------------------------------- download
+def ytdlp_info(url):
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True, "skip_download": True,
+                           "no_warnings": True}) as y:
+        return y.sanitize_info(y.extract_info(url, download=False))
+
+
+def ytdlp_download(url, outdir, fmt, name, log, ranges=None, check=None):
+    import yt_dlp
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    done = [f for f in outdir.glob(name + ".*") if f.suffix not in (".part", ".ytdl")]
+    if done:
+        return done[0]
+    last = {"p": -10}
+
+    def hook(d):
+        if check:
+            check()
+        if d.get("status") == "downloading":
+            tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            if tot:
+                p = int(d.get("downloaded_bytes", 0) * 100 / tot)
+                if p >= last["p"] + 10:
+                    last["p"] = p
+                    log(f"   baixando {name}: {p}%")
+
+    opts = {
+        "format": fmt, "outtmpl": str(outdir / f"{name}.%(ext)s"),
+        "merge_output_format": "mp4", "noplaylist": True, "quiet": True,
+        "no_warnings": True, "noprogress": True, "progress_hooks": [hook],
+        "ffmpeg_location": str(Path(ffmpeg_bin()).parent),
+        "retries": 10, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
+    }
+    if ranges:
+        from yt_dlp.utils import download_range_func
+        opts["download_ranges"] = download_range_func(None, ranges)
+        opts["force_keyframes_at_cuts"] = True
+    with yt_dlp.YoutubeDL(opts) as y:
+        y.download([url])
+    done = [f for f in outdir.glob(name + ".*") if f.suffix not in (".part", ".ytdl")]
+    if not done:
+        raise RuntimeError("O download não gerou arquivo.")
+    return done[0]
+
+
+def get_chat(url, workdir, log, check=None):
+    cache = Path(workdir) / "chat.json"
+    if cache.exists():
+        return [tuple(x) for x in json.loads(cache.read_text(encoding="utf-8"))]
+    msgs = []
+    try:
+        from chat_downloader import ChatDownloader
+        log("Baixando o chat (pode demorar em lives longas)...")
+        for i, m in enumerate(ChatDownloader().get_chat(url)):
+            if check and i % 200 == 0:
+                check()
+            t = m.get("time_in_seconds")
+            if t is None or t < 0:
+                continue
+            msgs.append((float(t), str(m.get("message") or "")))
+            if i and i % 5000 == 0:
+                log(f"   {i} mensagens... ({hms(t)})")
+    except Cancelled:
+        raise
+    except Exception as e:
+        log(f"   Chat indisponível ({type(e).__name__}); usando só o áudio.")
+        return []
+    log(f"   {len(msgs)} mensagens de chat.")
+    if msgs:
+        cache.write_text(json.dumps(msgs, ensure_ascii=False), encoding="utf-8")
+    return msgs
+
+
+# ----------------------------------------------------------------- análise
+def audio_energy(path, check=None):
+    sr = 4000
+    p = subprocess.Popen([ffmpeg_bin(), "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+                          "-ar", str(sr), "-f", "s16le", "-"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         creationflags=CREATE_NO_WINDOW)
+    out = []
+    try:
+        while True:
+            b = p.stdout.read(sr * 2)
+            if not b:
+                break
+            if check and len(out) % 300 == 0:
+                check()
+            a = np.frombuffer(b[: len(b) // 2 * 2], dtype=np.int16).astype(np.float32)
+            out.append(20 * math.log10(math.sqrt(float(np.mean(a * a))) + 1.0) if a.size else 0)
+    finally:
+        p.stdout.close()
+        p.wait()
+    return np.array(out, dtype=np.float32)
+
+
+def smooth(x, w):
+    w = max(1, int(w))
+    if w == 1 or len(x) < w:
+        return x.astype(np.float32)
+    return np.convolve(x, np.ones(w) / w, mode="same").astype(np.float32)
+
+
+def baseline(x, win):
+    n, blk = len(x), 30
+    nb = max(1, math.ceil(n / blk))
+    meds = np.array([np.median(x[i * blk:(i + 1) * blk]) for i in range(nb)])
+    k = max(1, int(win / blk / 2))
+    base_b = np.array([np.median(meds[max(0, i - k): i + k + 1]) for i in range(nb)])
+    return np.interp(np.arange(n), np.arange(nb) * blk + blk / 2, base_b).astype(np.float32)
+
+
+def robust_z(x):
+    med = np.median(x)
+    return (x - med) / (np.median(np.abs(x - med)) * 1.4826 + 1e-6)
+
+
+def _has_word(text, words):
+    t = " " + text.lower() + " "
+    for w in words:
+        if set(w) == {"?"}:
+            if w in t:
+                return True
+        elif re.search(r"(?<![a-zà-ú])" + re.escape(w) + r"(?![a-zà-ú])", t):
+            return True
+    return False
+
+
+def chat_curve(msgs, n, delay, words):
+    c = np.zeros(n, dtype=np.float32)
+    for t, txt in msgs:
+        i = int(t - delay)
+        if 0 <= i < n:
+            c[i] += 1.0 + (1.5 if _has_word(txt, words) else 0.0)
+    return c
+
+
+def build_scores(n, msgs, energy, delay=6):
+    a = np.zeros(n, dtype=np.float32)
+    if energy is not None and len(energy):
+        e = np.zeros(n, dtype=np.float32)
+        m = min(n, len(energy))
+        e[:m] = energy[:m]
+        a = np.clip(robust_z(smooth(e, 3) - baseline(e, 300)), -3, 8)
+    if msgs:
+        hype = smooth(chat_curve(msgs, n, delay, HYPE_WORDS), 8)
+        conf = smooth(chat_curve(msgs, n, delay, CONFUSION_WORDS), 8)
+        hz = np.clip(robust_z(hype / (baseline(hype, 600) + 1.0)), -3, 10)
+        cz = np.clip(robust_z(conf / (baseline(conf, 600) + 1.0)), -3, 10)
+        best = 0.65 * hz + 0.35 * a
+        mystery = 0.45 * cz + 0.15 * hz + 0.40 * a
+    else:
+        burst = smooth(np.clip(np.diff(a, prepend=a[0]), 0, None), 4)
+        best, mystery = a, 0.6 * a + 0.4 * robust_z(burst)
+    return best.astype(np.float32), mystery.astype(np.float32)
+
+
+def pick_peaks(score, k, dur, taken=(), margin=30):
+    picks, n = [], len(score)
+    if k <= 0:
+        return picks
+    for i in np.argsort(-score):
+        i = int(i)
+        if i < min(margin, n * 0.05) or i > n - 8:
+            continue
+        if all(abs(i - p) > dur + 5 for p in list(taken) + picks):
+            picks.append(i)
+        if len(picks) >= k:
+            break
+    return picks
+
+
+# ----------------------------------------------------------------- transcrição
+class Transcriber:
+    _cache = {}
+
+    def __init__(self, size, lang, log):
+        self.size, self.lang, self.log = size, (lang or None), log
+
+    def _model(self, device=None):
+        key = (self.size, device)
+        if key in Transcriber._cache:
+            return Transcriber._cache[key]
+        from faster_whisper import WhisperModel
+        if device is None:
+            try:
+                self.log(f"Carregando IA de legenda ({self.size}; na 1ª vez baixa o modelo)...")
+                m = WhisperModel(self.size, device="cuda", compute_type="float16")
+                m._dev = "cuda"
+            except Exception:
+                m = WhisperModel(self.size, device="cpu", compute_type="int8")
+                m._dev = "cpu"
+        else:
+            m = WhisperModel(self.size, device="cpu", compute_type="int8")
+            m._dev = "cpu"
+        Transcriber._cache[key] = m
+        return m
+
+    def transcribe(self, src, t0=0.0, t1=None):
+        t0 = max(0.0, t0)
+        fd, wav = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            cmd = [ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{t0:.3f}", "-i", str(src)]
+            if t1:
+                cmd += ["-t", f"{t1 - t0:.3f}"]
+            run(cmd + ["-vn", "-ac", "1", "-ar", "16000", wav])
+            m = self._model()
+            try:
+                words = self._do(m, wav)
+            except Exception:
+                if getattr(m, "_dev", "cpu") != "cuda":
+                    raise
+                self.log("   GPU falhou na legenda, usando CPU...")
+                Transcriber._cache[(self.size, None)] = self._model("cpu")
+                words = self._do(Transcriber._cache[(self.size, None)], wav)
+        finally:
+            try:
+                os.remove(wav)
+            except OSError:
+                pass
+        for w in words:
+            w["s"] = round(w["s"] + t0, 3)
+            w["e"] = round(w["e"] + t0, 3)
+        return words
+
+    def _do(self, model, wav):
+        segments, _ = model.transcribe(wav, language=self.lang, word_timestamps=True,
+                                       vad_filter=True, beam_size=5,
+                                       condition_on_previous_text=False)
+        out = []
+        for s in segments:
+            for j, w in enumerate(s.words or []):
+                if w.word.strip():
+                    out.append({"s": float(w.start), "e": float(w.end), "w": w.word.strip(),
+                                "first": j == 0})
+        return out
+
+
+def refine_window(kind, peak, dur, words, lo, hi):
+    starts = [w["s"] for w in words if w.get("first")]
+    if kind == "melhor":
+        start = peak - 0.6 * dur
+        c = [s for s in starts if start - 5 <= s <= start + 2]
+        if c:
+            start = min(c, key=lambda x: abs(x - start)) - 0.15
+        end = start + dur
+        ends = [words[i]["e"] for i in range(len(words))
+                if (i + 1 == len(words) or words[i + 1].get("first")) and end - 4 <= words[i]["e"] <= end + 3]
+        if ends:
+            end = min(ends, key=lambda x: abs(x - end)) + 0.35
+    else:
+        end = peak + 0.8
+        start = end - dur
+        mids = [w["s"] for i, w in enumerate(words)
+                if not w.get("first") and i >= 2 and not words[i - 1].get("first") and abs(w["s"] - start) <= 3]
+        if mids:
+            start = min(mids, key=lambda x: abs(x - start)) - 0.05
+        ends = [w["e"] for w in words if abs(w["e"] - end) <= 1.2]
+        if ends:
+            end = min(ends, key=lambda x: abs(x - end)) + 0.05
+    start, end = max(lo, start), min(hi, end)
+    if end - start < 5:
+        end = min(hi, start + dur)
+    return round(start, 3), round(end, 3)
+
+
+# ----------------------------------------------------------------- legenda ASS
+def _ass_time(t):
+    cs = int(round(max(0.0, t) * 100))
+    return f"{cs // 360000}:{(cs // 6000) % 60:02d}:{(cs // 100) % 60:02d}.{cs % 100:02d}"
+
+
+def ass_color(hexc, alpha="00"):
+    h = (hexc or "#FFFFFF").lstrip("#")
+    if len(h) != 6:
+        h = "FFFFFF"
+    return f"&H{alpha}{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def _clean(w, upper):
+    w = w.replace("{", "").replace("}", "").replace("\\", "")
+    return w.upper() if upper else w
+
+
+def group_words(words, max_words=3, max_chars=18):
+    groups, cur = [], []
+    for w in words:
+        if cur:
+            txt = " ".join(x["w"] for x in cur + [w])
+            if len(cur) >= max_words or len(txt) > max_chars or w["s"] - cur[-1]["e"] > 0.6:
+                groups.append(cur)
+                cur = []
+        cur.append(w)
+        if re.search(r"[.!?,;:…]$", w["w"]):
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def make_ass(words, t_in, dur, W, H, style, hook=None):
+    st = dict(DEFAULT_STYLE, **(style or {}))
+    fs = int(W * 0.075 * float(st["size"]))
+    outline = max(1, int(W * 0.0065 * float(st["outline"])))
+    shadow = max(1, int(W * 0.002))
+    font = str(st["font"]).replace(",", " ")
+    head = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Sub,{font},{fs},{ass_color(st['color'])},{ass_color(st['color'])},&H00000000,"
+        f"&H96000000,-1,0,0,0,100,100,1,0,1,{outline},{shadow},5,40,40,0,1",
+    ]
+    hk = hook or {}
+    if hk.get("enabled") and hk.get("text"):
+        head.append(
+            f"Style: Hook,{font},{int(W * 0.05)},{ass_color(hk.get('color', '#161210'))},"
+            f"&H00000000,{ass_color(hk.get('bg', '#F8F4EC'))},&H00000000,-1,0,0,0,100,100,0,0,3,"
+            f"{int(W * 0.012)},0,8,60,60,{int(H * 0.035)},1")
+    head += ["", "[Events]",
+             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    ev = []
+    if hk.get("enabled") and hk.get("text"):
+        ev.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(dur)},Hook,,0,0,0,,{_clean(hk['text'], True)}")
+    if st.get("enabled", True):
+        off = float(st.get("offset", 0)) / 1000.0
+        allw = [{"s": w["s"] + off, "e": w["e"] + off, "w": w["w"]}
+                for w in words if w.get("w", "").strip()]
+        groups = group_words(allw, int(st["max_words"]))
+        pos = "{\\an5\\pos(" + str(W // 2) + "," + str(int(H * float(st["y"]))) + ")}"
+        sc = "\\fscx115\\fscy115" if st.get("pop", True) else ""
+        on = "{\\c" + ass_color(st["hl"]) + "&" + sc + "}"
+        back = "{\\c" + ass_color(st["color"]) + "&\\fscx100\\fscy100}"
+        for gi, g in enumerate(groups):
+            nxt = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else 1e9
+            for i, w in enumerate(g):
+                s = w["s"]
+                e = g[i + 1]["s"] if i + 1 < len(g) else min(w["e"] + 0.35, nxt)
+                s, e = max(0.0, s - t_in), min(dur, e - t_in)
+                if e - s < 0.02:
+                    continue
+                parts = [on + _clean(x["w"], st["upper"]) + back if j == i else _clean(x["w"], st["upper"])
+                         for j, x in enumerate(g)]
+                ev.append(f"Dialogue: 0,{_ass_time(s)},{_ass_time(e)},Sub,,0,0,0,,{pos}{' '.join(parts)}")
+    return "\n".join(head + ev) + "\n"
+
+
+# ----------------------------------------------------------------- render
+def _even(x):
+    return max(2, int(round(x / 2.0)) * 2)
+
+
+def _rect_px(rect, vw, vh):
+    x, y, w, h = [max(0.0, min(1.0, float(v))) for v in rect]
+    X, Y = int(x * vw), int(y * vh)
+    Wd = min(_even(w * vw), (vw - X) // 2 * 2)
+    Ht = min(_even(h * vh), (vh - Y) // 2 * 2)
+    return max(2, Wd), max(2, Ht), X, Y
+
+
+def default_game_rect(vw, vh, W, game_h):
+    target = W / game_h
+    if vw / vh > target:
+        w = vh * target / vw
+        return [(1 - w) / 2, 0.0, w, 1.0]
+    h = vw / target / vh
+    return [0.0, (1 - h) / 2, 1.0, h]
+
+
+def out_size(quality):
+    return (2160, 3840) if quality == "4K" else (1080, 1920)
+
+
+def video_filter(layout, vw, vh, W, H, fps, ass_name=None):
+    split = float(layout.get("split", 0.32))
+    cam_h = _even(H * split)
+    game_h = H - cam_h
+    game_rect = layout.get("game") or default_game_rect(vw, vh, W, game_h)
+    gw, gh, gx, gy = _rect_px(game_rect, vw, vh)
+    sc = ":flags=lanczos"
+    game_f = (f"crop={gw}:{gh}:{gx}:{gy},scale={W}:{game_h}:force_original_aspect_ratio=increase{sc},"
+              f"crop={W}:{game_h},setsar=1")
+    if layout.get("cam"):
+        cw, ch, cx, cy = _rect_px(layout["cam"], vw, vh)
+        cam_f = (f"crop={cw}:{ch}:{cx}:{cy},scale={W}:{cam_h}:force_original_aspect_ratio=increase{sc},"
+                 f"crop={W}:{cam_h},setsar=1")
+    else:
+        cam_f = (f"scale={W}:{cam_h}:force_original_aspect_ratio=increase,crop={W}:{cam_h},"
+                 f"boxblur=20:2,eq=brightness=-0.08,setsar=1")
+    fc = f"[0:v]split=2[a][b];[a]{cam_f}[cam];[b]{game_f}[game];[cam][game]vstack=inputs=2,fps={fps}"
+    if ass_name:
+        fc += f",ass={ass_name}"
+    return fc + ",format=yuv420p[v]"
+
+
+def audio_filter(audio, dur, has_music):
+    a = dict(DEFAULT_AUDIO, **(audio or {}))
+    chain = []
+    if a.get("denoise"):
+        chain.append("afftdn=nf=-25")
+    chain.append(f"volume={float(a['volume']):.3f}")
+    if a.get("normalize"):
+        chain.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+    fades = []
+    fi, fo = float(a.get("fade_in") or 0), float(a.get("fade_out") or 0)
+    if fi > 0:
+        fades.append(f"afade=t=in:st=0:d={fi:.2f}")
+    if fo > 0:
+        fades.append(f"afade=t=out:st={max(0, dur - fo):.2f}:d={fo:.2f}")
+    tail = fades + ["aresample=48000:async=1:first_pts=0"]
+    if has_music:
+        return (f"[0:a]{','.join(chain)}[va];[1:a]volume={float(a['music_vol']):.3f},"
+                f"aresample=48000[mu];[va][mu]amix=inputs=2:duration=first:dropout_transition=0:"
+                f"normalize=0,{','.join(tail)}[aout]")
+    return f"[0:a]{','.join(chain + tail)}[aout]"
+
+
+def render(src, t_in, dur, layout, out_path, export, ass_text=None, audio=None, progress=None,
+           check=None):
+    info = probe(src)
+    vw, vh = info["width"], info["height"]
+    exp = dict(DEFAULT_EXPORT, **(export or {}))
+    W, H = out_size(exp["quality"])
+    fps = int(exp["fps"])
+    if fps >= 50 and info["fps"] < 45:
+        fps = 30
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ass_name = None
+    if ass_text:
+        ass_name = out_path.stem + ".ass"
+        (out_path.parent / ass_name).write_text(ass_text, encoding="utf-8")
+    music = (audio or {}).get("music")
+    music = music if music and os.path.exists(music) else None
+
+    cmd = [ffmpeg_bin(), "-y", "-v", "error", "-nostats", "-progress", "pipe:1",
+           "-ss", f"{t_in:.3f}", "-i", str(Path(src).resolve())]
+    if music and info["has_audio"]:
+        cmd += ["-stream_loop", "-1", "-i", str(Path(music).resolve())]
+    fc = video_filter(layout, vw, vh, W, H, fps, ass_name)
+    if info["has_audio"]:
+        fc += ";" + audio_filter(audio, dur, bool(music))
+    cmd += ["-t", f"{dur:.3f}", "-filter_complex", fc, "-map", "[v]"]
+    if info["has_audio"]:
+        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    else:
+        cmd += ["-an"]
+    if exp.get("gpu"):
+        cmd += ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+                "-profile:v", "high"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high"]
+    cmd += ["-r", str(fps), "-g", str(fps * 2), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            "-shortest", out_path.name]
+
+    err = tempfile.TemporaryFile()
+    try:
+        p = subprocess.Popen(cmd, cwd=str(out_path.parent), stdout=subprocess.PIPE, stderr=err,
+                             text=True, creationflags=CREATE_NO_WINDOW)
+        for line in p.stdout:
+            if check:
+                try:
+                    check()
+                except Cancelled:
+                    p.kill()
+                    raise
+            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                try:
+                    us = int(line.split("=")[1])
+                    if progress and dur > 0:
+                        progress(min(99.0, us / 1e6 / dur * 100))
+                except ValueError:
+                    pass
+        p.wait()
+        if p.returncode != 0:
+            err.seek(0)
+            tail = "\n".join(err.read().decode("utf-8", "replace").strip().splitlines()[-12:])
+            if exp.get("gpu"):
+                return render(src, t_in, dur, layout, out_path, dict(exp, gpu=False), ass_text,
+                              audio, progress, check)
+            raise RuntimeError("Falha ao exportar:\n" + tail)
+    finally:
+        err.close()
+        if ass_name:
+            try:
+                (out_path.parent / ass_name).unlink()
+            except OSError:
+                pass
+    if progress:
+        progress(100)
+    return out_path
+
+
+def render_still(src, t, layout, out_png, width=270):
+    info = probe(src)
+    W, H = width, _even(width * 16 / 9)
+    fc = video_filter(layout, info["width"], info["height"], W, H, 30)
+    run([ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0, t):.3f}", "-i", str(src),
+         "-filter_complex", fc, "-map", "[v]", "-frames:v", "1", "-q:v", "3", str(out_png)])
+
+
+def extract_frame(src, t, png, width=960):
+    run([ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0, t):.2f}", "-i", str(src),
+         "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "3", str(png)])
+    return png
+
+
+def make_strip_assets(seg, pdir, dur):
+    n = 24
+    run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(seg), "-vf",
+         f"fps={n}/{max(dur, 1):.3f},scale=160:-2,tile={n}x1", "-frames:v", "1", "-q:v", "4",
+         str(Path(pdir) / "thumbs.jpg")])
+    try:
+        run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(seg), "-filter_complex",
+             "aformat=channel_layouts=mono,showwavespic=s=2000x160:colors=#8C6243:scale=sqrt",
+             "-frames:v", "1", str(Path(pdir) / "wave.png")])
+    except RuntimeError:
+        pass
+
+
+# ----------------------------------------------------------------- projetos
+def post_text(kind, transcript, streamer, game="", hook_text=None):
+    if kind == "sem_contexto":
+        titulo = (hook_text or random.choice(HOOKS_SEM_CONTEXTO)).capitalize()
+        legenda = "Alguém conseguiu entender? 👀 Comenta aí o que você acha que aconteceu"
+        tags = HASHTAGS_SEM_CONTEXTO + HASHTAGS_BASE
+    else:
+        titulo = random.choice(TITULOS_MELHORES)
+        legenda = "O chat não aguentou esse momento 😂 Marca aquele amigo que precisa ver isso"
+        tags = list(HASHTAGS_BASE)
+    for extra in (game, streamer):
+        tag = "#" + re.sub(r"[^0-9a-zA-Z_]", "", (extra or "").lower())
+        if len(tag) > 2:
+            tags = [tag] + tags
+    return {"titulo": titulo, "legenda": legenda, "hashtags": " ".join(tags[:14]),
+            "fala": transcript.strip()}
+
+
+def project_path(pid):
+    return PROJ_DIR / pid / "project.json"
+
+
+def load_project(pid):
+    return json.loads(project_path(pid).read_text(encoding="utf-8"))
+
+
+def save_project(p):
+    p["updated"] = time.time()
+    d = PROJ_DIR / p["id"]
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / "project.json.tmp"
+    tmp.write_text(json.dumps(p, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, d / "project.json")
+    return p
+
+
+def export_target(p):
+    folder = OUT_DIR / safe_name(p.get("streamer") or "Sem streamer") / safe_name(
+        p.get("date") or "Sem data") / safe_name(p.get("game") or "Sem jogo")
+    label = "melhor_momento" if p.get("kind") == "melhor" else "sem_contexto"
+    name = f"{int(p.get('index', 1)):02d}_{label}_{hms(p.get('src_offset', 0) + p['t_in'])}"
+    if p.get("name"):
+        name = safe_name(p["name"], 50)
+    return folder / (name + ".mp4")
+
+
+def export_project(pid, progress=None, check=None):
+    p = load_project(pid)
+    seg = PROJ_DIR / pid / p["segment"]
+    dur = float(p["t_out"]) - float(p["t_in"])
+    W, H = out_size(p["export"]["quality"])
+    has_sub = p["style"].get("enabled") and p.get("words")
+    hook = p.get("hook") or {}
+    ass = make_ass(p.get("words", []), p["t_in"], dur, W, H, p["style"], hook) \
+        if (has_sub or (hook.get("enabled") and hook.get("text"))) else None
+    target = export_target(p)
+    old = p.get("exported")
+    render(seg, p["t_in"], dur, p["layout"], target, p["export"], ass, p.get("audio"), progress, check)
+    if old and os.path.normcase(old) != os.path.normcase(str(target)):
+        for ext in (".mp4", ".txt"):
+            try:
+                Path(old).with_suffix(ext).unlink()
+            except OSError:
+                pass
+    post = p.get("post") or {}
+    target.with_suffix(".txt").write_text(
+        f"TÍTULO:\n{post.get('titulo', '')}\n\nLEGENDA:\n{post.get('legenda', '')}\n\n"
+        f"HASHTAGS:\n{post.get('hashtags', '')}\n\nFALA NO CORTE:\n"
+        f"{' '.join(w['w'] for w in p.get('words', []) if p['t_in'] <= w['s'] <= p['t_out'])}\n\n"
+        f"ORIGEM: {hms(p.get('src_offset', 0) + p['t_in'])} de '{p.get('title', '')}'\n"
+        f"{p.get('source_url', '')}\n", encoding="utf-8")
+    p = load_project(pid)
+    p["exported"] = str(target)
+    p["exported_at"] = time.time()
+    save_project(p)
+    return target
+
+
+def refresh_poster(p):
+    d = PROJ_DIR / p["id"]
+    try:
+        render_still(d / p["segment"], p["t_in"] + min(2.0, (p["t_out"] - p["t_in"]) / 3),
+                     p["layout"], d / "poster.jpg")
+    except Exception:
+        pass
+
+
+def list_projects():
+    out = []
+    if not PROJ_DIR.exists():
+        return out
+    for f in PROJ_DIR.glob("*/project.json"):
+        try:
+            p = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        out.append({k: p.get(k) for k in (
+            "id", "name", "kind", "streamer", "date", "game", "title", "t_in", "t_out", "batch",
+            "index", "exported", "created", "updated", "src_offset")})
+        out[-1]["exists"] = bool(p.get("exported") and os.path.exists(p["exported"]))
+        try:
+            out[-1]["folder"] = str(export_target(p).parent)
+        except Exception:
+            out[-1]["folder"] = str(OUT_DIR)
+    out.sort(key=lambda x: (x.get("created") or 0, x.get("index") or 0), reverse=True)
+    return out
+
+
+def delete_project(pid):
+    d = PROJ_DIR / pid
+    if d.exists() and d.parent == PROJ_DIR:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ----------------------------------------------------------------- pipeline
+def run_job(p, ui):
+    """
+    p: url|file, n_clips, duration, mode, subs, model, lang, hook, fast, use_chat, manual,
+       streamer, date, game, title (opcionais, sobrescrevem), use_saved_layout, auto_export,
+       export{quality,fps,gpu}, style{...}
+    ui: log, progress, check, ask_layout(png_path, saved) -> layout|None
+    """
+    log, check = ui.log, ui.check
+    cfg = load_config()
+    dur = float(p["duration"])
+    url = (p.get("url") or "").strip()
+    info = {}
+
+    ui.progress(2)
+    if url:
+        log("Lendo informações do link...")
+        info = ytdlp_info(url)
+        if info.get("is_live"):
+            raise RuntimeError("Essa live ainda está AO VIVO. Espere terminar (virar VOD).")
+        meta = summarize_info(info)
+        work = WORK_DIR / safe_name(f"{info.get('extractor_key', 'web')}_{info.get('id')}")
+    else:
+        src_file = Path(p["file"])
+        if not src_file.exists():
+            raise RuntimeError("Arquivo não encontrado.")
+        meta = {"title": src_file.stem, "streamer": "", "game": "",
+                "date": datetime.fromtimestamp(src_file.stat().st_mtime).strftime("%Y-%m-%d")}
+        work = WORK_DIR / safe_name("local_" + src_file.stem)
+    for k in ("streamer", "date", "game", "title"):
+        if (p.get(k) or "").strip():
+            meta[k] = p[k].strip()
+    log(f"   {meta['title']}  |  {meta['streamer'] or '?'}  |  {meta['date']}  |  {meta['game'] or '?'}")
+    work.mkdir(parents=True, exist_ok=True)
+    check()
+
+    maxh = 2160 if (p.get("export") or {}).get("quality") == "4K" else 1080
+    vfmt = f"bv*[height<={maxh}]+ba/b[height<={maxh}]/bv*+ba/b"
+    fast = bool(url and p.get("fast"))
+    msgs = get_chat(url, work, log, check) if (url and p.get("use_chat", True)) else []
+    ui.progress(10)
+
+    if url:
+        if fast:
+            log("Baixando só o áudio para analisar a live inteira...")
+            analysis_src, full_src = ytdlp_download(url, work, "ba/b", "audio", log, check=check), None
+        else:
+            log("Baixando o vídeo completo...")
+            full_src = analysis_src = ytdlp_download(url, work, vfmt, "video", log, check=check)
+    else:
+        full_src = analysis_src = src_file
+    ui.progress(28)
+
+    log("Analisando volume e reação do chat...")
+    energy = audio_energy(analysis_src, check)
+    n = len(energy)
+    if n < dur + 10:
+        raise RuntimeError("O vídeo é mais curto que a duração do corte.")
+    best, mystery = build_scores(n, msgs, energy)
+    mode, k = p.get("mode", "melhores"), int(p["n_clips"])
+    cands = [{"kind": "melhor", "peak": float(t)} for t in (p.get("manual") or []) if 0 <= t < n]
+    if mode in ("melhores", "ambos"):
+        for i in pick_peaks(best, k, dur, [c["peak"] for c in cands]):
+            cands.append({"kind": "melhor", "peak": float(i)})
+    if mode in ("sem_contexto", "ambos"):
+        for i in pick_peaks(mystery, k, dur, [c["peak"] for c in cands]):
+            cands.append({"kind": "sem_contexto", "peak": float(i)})
+    if not cands:
+        raise RuntimeError("Não encontrei momentos. Tente diminuir a duração.")
+    cands.sort(key=lambda c: (c["kind"] != "melhor", c["peak"]))
+    log(f"   {len(cands)} momentos: " + ", ".join(hms(c["peak"]) for c in cands))
+    for c in cands:
+        c["lo"] = max(0.0, c["peak"] - dur - 10)
+        c["hi"] = min(float(n), c["peak"] + dur * 0.7 + 10)
+    ui.progress(32)
+
+    batch = datetime.now().strftime("%Y%m%d%H%M%S")
+    PROJ_DIR.mkdir(parents=True, exist_ok=True)
+    log("Preparando os trechos...")
+    for i, c in enumerate(cands):
+        check()
+        c["pid"] = f"{batch}_{i + 1:02d}_{uuid.uuid4().hex[:4]}"
+        pdir = PROJ_DIR / c["pid"]
+        pdir.mkdir(parents=True, exist_ok=True)
+        seg = pdir / "segment.mp4"
+        if fast:
+            got = ytdlp_download(url, work, vfmt, f"trecho_{int(c['lo'])}_{int(c['hi'])}", log,
+                                 ranges=[(c["lo"], c["hi"])], check=check)
+            shutil.copyfile(got, seg)
+        else:
+            sinfo = probe(full_src)
+            g = max(1, int(round(sinfo["fps"])))
+            run([ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{c['lo']:.3f}", "-i", str(full_src),
+                 "-t", f"{c['hi'] - c['lo']:.3f}", "-map", "0:v:0", "-map", "0:a:0?",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-g", str(g),
+                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-ar", "48000",
+                 "-af", "aresample=async=1:first_pts=0", "-movflags", "+faststart", str(seg)])
+        c["seg"] = seg
+        ui.progress(32 + 23 * (i + 1) / len(cands))
+
+    key = safe_name(meta["streamer"] or "padrao")
+    layouts = cfg.setdefault("layouts", {})
+    saved = layouts.get(key)
+    if saved and p.get("use_saved_layout", True):
+        layout = saved
+        log(f"   usando o layout salvo de {meta['streamer'] or 'padrão'}.")
+    else:
+        png = work / "quadro.png"
+        c0 = cands[0]
+        extract_frame(c0["seg"], c0["peak"] - c0["lo"], png)
+        layout = ui.ask_layout(str(png), saved)
+        if layout is None:
+            raise Cancelled()
+        layouts[key] = layout
+        save_config(cfg)
+
+    trans = Transcriber(p.get("model", "small"), p.get("lang"), log) if p.get("subs", True) else None
+    style = dict(DEFAULT_STYLE, **(cfg.get("style") or {}), **(p.get("style") or {}))
+    style["y"] = float(layout.get("split", 0.32)) if style.get("y_auto", True) else style["y"]
+    pids = []
+    for idx, c in enumerate(cands, 1):
+        check()
+        pdir, seg = PROJ_DIR / c["pid"], c["seg"]
+        sinfo = probe(seg)
+        words = []
+        if trans:
+            log(f"[{idx}/{len(cands)}] Gerando legenda de {hms(c['peak'])}...")
+            words = trans.transcribe(seg)
+        off = c["lo"]
+        t_in, t_out = refine_window(c["kind"], c["peak"] - off, dur, words, 0.0, sinfo["duration"])
+        hook_text = random.choice(HOOKS_SEM_CONTEXTO) if c["kind"] == "sem_contexto" else ""
+        game = game_at(info, c["peak"]) if info else ""
+        game = (p.get("game") or "").strip() or game or meta.get("game", "")
+        proj = {
+            "id": c["pid"], "batch": batch, "index": idx, "kind": c["kind"], "name": "",
+            "title": meta["title"], "streamer": meta["streamer"], "date": meta["date"], "game": game,
+            "source_url": url, "src_offset": off, "peak": c["peak"] - off,
+            "segment": "segment.mp4", "seg_dur": sinfo["duration"],
+            "width": sinfo["width"], "height": sinfo["height"], "fps": sinfo["fps"],
+            "t_in": t_in, "t_out": t_out, "orig_in": t_in, "orig_out": t_out,
+            "layout": dict(layout), "words": words, "style": dict(style),
+            "hook": {"enabled": bool(hook_text and p.get("hook", True)), "text": hook_text,
+                     "bg": "#F8F4EC", "color": "#161210"},
+            "audio": dict(DEFAULT_AUDIO), "export": dict(DEFAULT_EXPORT, **(p.get("export") or {})),
+            "post": post_text(c["kind"], " ".join(w["w"] for w in words if t_in <= w["s"] <= t_out),
+                              meta["streamer"], game, hook_text),
+            "created": time.time(), "exported": None,
+        }
+        save_project(proj)
+        make_strip_assets(seg, pdir, sinfo["duration"])
+        refresh_poster(proj)
+        pids.append(c["pid"])
+        ui.progress(55 + 45 * idx / len(cands))
+    log(f"\nPRONTO! {len(pids)} cortes criados. Abra a Biblioteca ou o Editor para ajustar.")
+    return {"batch": batch, "projects": pids}
