@@ -58,7 +58,10 @@ def _faces(frames):
     path = _cascade_path()
     if not path:
         return []
-    casc = cv2.CascadeClassifier(path)
+    CC = getattr(cv2, "CascadeClassifier", None) or getattr(getattr(cv2, "objdetect", None), "CascadeClassifier", None)
+    if CC is None:
+        raise RuntimeError(f"OpenCV incompleto ({getattr(cv2, '__file__', '?')})")
+    casc = CC(path)
     if casc.empty():
         return []
     found = []
