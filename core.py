@@ -587,18 +587,24 @@ class Transcriber:
             cmd = [ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{t0:.3f}", "-i", str(src)]
             if t1:
                 cmd += ["-t", f"{t1 - t0:.3f}"]
-            run(cmd + ["-vn", "-ac", "1", "-ar", "16000", wav])
-            total = probe(wav)["duration"] or 1.0
+            run(cmd + ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
+            # entrega o áudio já pronto (numpy) para a IA: não depende da biblioteca "av"
+            with open(wav, "rb") as fh:
+                raw = fh.read()
+            pos = raw.find(b"data")
+            pcm = np.frombuffer(raw[pos + 8:] if pos >= 0 else raw[44:], dtype=np.int16)
+            audio = (pcm.astype(np.float32) / 32768.0)
+            total = max(1.0, len(audio) / 16000.0)
             words = None
             if self.gpu:
                 try:
-                    words = self._do(self._model("cuda"), wav, total)
+                    words = self._do(self._model("cuda"), audio, total)
                 except Cancelled:
                     raise
                 except Exception as e:
                     self.log(f"   placa de vídeo não funcionou para a legenda ({type(e).__name__}); usando o processador.")
             if words is None:
-                words = self._do(self._model("cpu"), wav, total)
+                words = self._do(self._model("cpu"), audio, total)
         finally:
             try:
                 os.remove(wav)
@@ -609,8 +615,8 @@ class Transcriber:
             w["e"] = round(w["e"] + t0, 3)
         return words
 
-    def _do(self, model, wav, total):
-        segments, _ = model.transcribe(wav, language=self.lang, word_timestamps=True,
+    def _do(self, model, audio, total):
+        segments, _ = model.transcribe(audio, language=self.lang, word_timestamps=True,
                                        vad_filter=True, beam_size=5,
                                        condition_on_previous_text=False)
         out, last = [], -1
@@ -1289,7 +1295,9 @@ def run_job(p, ui):
         cam = autolayout.detect_camera([(c["seg"], 0.0, probe(c["seg"])["duration"]) for c in cands], log,
                                        split=split)
     except Exception as e:
-        log(f"   detecção automática falhou ({type(e).__name__}).")
+        import traceback
+        log(f"   detecção automática falhou ({type(e).__name__}: {e}).")
+        print(traceback.format_exc(), flush=True)
     if cam is None and saved and saved.get("cam"):
         cam = saved["cam"]
         log("   usando a câmera salva desse streamer.")

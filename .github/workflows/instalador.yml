@@ -64,7 +64,7 @@ jobs:
           if (-not $p.WaitForExit(2100000)) { $p.Kill(); Write-Host "::warning::teste 1 passou do tempo" }
           $log = "$env:USERPROFILE\Clipado\log.txt"
           Get-Content $log | Select-Object -Last 60 | Write-Host
-          $msg = (Get-Content $log | Where-Object { $_ -match "SELFTEST-JOB|câmera|camera|erro|Error|legenda 0|IA de legenda: (25|50|75|100)" }) -join "%0A"
+          $msg = (Get-Content $log | Where-Object { $_ -match "SELFTEST-JOB|câmera|camera|erro|Error|legenda|corte pronto|File |Traceback" }) -join "%0A"
           Write-Host "::warning::TESTE1%0A$msg"
           Rename-Item $log "$env:USERPROFILE\Clipado\log_teste1.txt"
       - name: Teste completo 2 (live do usuário)
