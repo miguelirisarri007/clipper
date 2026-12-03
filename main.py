@@ -64,7 +64,51 @@ def selftest(url):
         print("SELFTEST FALHOU:", repr(e)[:600], "|", round(time.time() - t, 1), "s", flush=True)
 
 
+def selftest_job(src, n=2, dur=30, model="medium", lang="pt"):
+    """Clipado.exe --selftest-job ARQUIVO_OU_LINK [n] [dur] [modelo] [idioma]: gera cortes completos e exporta"""
+    import core
+    t0 = time.time()
+    print("SELFTEST-JOB inicio", src, flush=True)
+
+    class UI:
+        def log(self, s):
+            print(time.strftime("%H:%M:%S"), s, flush=True)
+
+        def progress(self, v):
+            pass
+
+        def check(self):
+            pass
+
+        def ask_layout(self, png, saved):
+            return saved
+    params = {"n_clips": int(n), "duration": float(dur), "mode": "ambos" if int(n) > 1 else "melhores",
+              "subs": True, "model": model, "lang": lang, "fast": True, "use_chat": True, "hook": True,
+              "export": {"quality": "1080p", "fps": 30, "gpu": False}}
+    params["url" if src.startswith("http") else "file"] = src
+    try:
+        r = core.run_job(params, UI())
+        for pid in r["projects"]:
+            p = core.load_project(pid)
+            out = core.export_project(pid)
+            inf = core.probe(out)
+            print(f"SELFTEST-JOB CLIPE {out.name}: {inf['width']}x{inf['height']} {inf['duration']:.1f}s "
+                  f"audio={inf['has_audio']} palavras={len(p['words'])} cam={p['layout'].get('cam')} "
+                  f"jogo={p['layout'].get('game')}", flush=True)
+            print("SELFTEST-JOB FALA:", " ".join(w["w"] for w in p["words"] if p["t_in"] <= w["s"] <= p["t_out"])[:300],
+                  flush=True)
+        print(f"SELFTEST-JOB OK em {time.time() - t0:.0f}s -> {core.OUT_DIR}", flush=True)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"SELFTEST-JOB FALHOU em {time.time() - t0:.0f}s: {e!r}"[:900], flush=True)
+
+
 def main():
+    if "--selftest-job" in sys.argv:
+        a = sys.argv[sys.argv.index("--selftest-job") + 1:]
+        selftest_job(*a)
+        return
     if "--selftest" in sys.argv:
         for u in sys.argv[sys.argv.index("--selftest") + 1:]:
             selftest(u)

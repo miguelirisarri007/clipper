@@ -3,3 +3,4 @@ chat-downloader
 faster-whisper
 numpy
 pywebview
+opencv-python-headless

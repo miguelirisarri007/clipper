@@ -76,7 +76,7 @@
           <label>Data da live<input id="nDate" type="date"></label>
           <label>Jogo<input id="nGame" placeholder="automático" list="nGames"><datalist id="nGames"></datalist></label>
         </div>
-        <p class="hint">Os cortes são salvos em <b>Streamer › Data › Jogo</b>. Em lives com troca de jogo (Twitch), cada corte pega o jogo do momento.</p>
+        <p class="hint">Tudo automático: o app acha a câmera do streamer (30% de cima) e a parte do jogo com mais ação (70% de baixo). Os cortes são salvos em <b>Streamer › Data › Jogo</b>. Em lives com troca de jogo (Twitch), cada corte pega o jogo do momento.</p>
       </div>
 
       <div class="card">
@@ -106,7 +106,7 @@
           <label class="sw"><input type="checkbox" id="nFast" checked><span></span>Modo rápido (baixa só os trechos)</label>
           <label class="sw"><input type="checkbox" id="nSubs" checked><span></span>Gerar legendas automáticas</label>
           <label class="sw"><input type="checkbox" id="nHook" checked><span></span>Frase-gancho nos "sem contexto"</label>
-          <label class="sw"><input type="checkbox" id="nSavedLayout" checked><span></span>Usar enquadramento salvo do streamer</label>
+          <label class="sw"><input type="checkbox" id="nReview"><span></span>Revisar câmera/jogo antes de gerar</label>
           <label class="sw"><input type="checkbox" id="nAuto"><span></span>Exportar tudo automaticamente</label>
         </div>
         <div class="grid4">
@@ -217,8 +217,8 @@
             <button class="btn ghost small" id="fNoCam">Sem câmera</button>
             <button class="btn ghost small" id="fAutoGame">Jogo automático</button>
           </div>
-          <label>Altura da câmera <b id="fSplitV">32%</b> · jogo <b id="fGameV">68%</b>
-            <input id="fSplit" type="range" min="0.18" max="0.5" step="0.01" value="0.32">
+          <label>Altura da câmera <b id="fSplitV">30%</b> · jogo <b id="fGameV">70%</b>
+            <input id="fSplit" type="range" min="0.18" max="0.5" step="0.01" value="0.30">
           </label>
           <div class="sep"></div>
           <button class="btn dark small" id="fSaveDefault">Salvar como padrão do streamer</button>
@@ -387,8 +387,8 @@
 <div class="modal hidden" id="lm">
   <div class="modal-box">
     <div class="modal-h">
-      <div><h2>Onde está a câmera e o jogo?</h2>
-      <p class="muted">Arraste sobre a imagem. Isso fica salvo para as próximas lives desse streamer.</p></div>
+      <div><h2>Confira a câmera e o jogo</h2>
+      <p class="muted">O app já marcou automaticamente. Ajuste se precisar e confirme.</p></div>
     </div>
     <div class="modal-body">
       <div>
@@ -398,7 +398,7 @@
           <button class="btn ghost small" id="lmNoCam">Não tem câmera</button>
           <button class="btn ghost small" id="lmAutoGame">Jogo automático</button>
           <button class="btn ghost small hidden" id="lmSaved">Usar o salvo</button>
-          <label class="grow">Altura da câmera <b id="lmSplitV">32%</b><input type="range" id="lmSplit" min="0.18" max="0.5" step="0.01" value="0.32"></label>
+          <label class="grow">Altura da câmera <b id="lmSplitV">30%</b><input type="range" id="lmSplit" min="0.18" max="0.5" step="0.01" value="0.30"></label>
         </div>
       </div>
       <div class="lm-prev"><canvas id="lmPrev" width="270" height="480"></canvas><span class="muted small-t">resultado</span></div>

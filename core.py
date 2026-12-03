@@ -77,7 +77,7 @@ GENERIC_CATEGORIES = {
 
 DEFAULT_STYLE = {
     "enabled": True, "font": "Arial Black", "size": 1.0, "color": "#FFFFFF",
-    "hl": "#FFD400", "outline": 1.0, "y": 0.32, "upper": True, "max_words": 3,
+    "hl": "#FFD400", "outline": 1.0, "y": 0.30, "upper": True, "max_words": 3,
     "pop": True, "offset": 0,
 }
 DEFAULT_AUDIO = {"volume": 1.0, "normalize": True, "denoise": False, "duck": True,
@@ -487,28 +487,95 @@ def pick_peaks(score, k, dur, taken=(), margin=30):
 
 
 # ----------------------------------------------------------------- transcrição
+MODEL_REPOS = {"small": "Systran/faster-whisper-small", "medium": "Systran/faster-whisper-medium",
+               "large-v3": "Systran/faster-whisper-large-v3"}
+MODEL_FILES = [("config.json", True), ("model.bin", True), ("tokenizer.json", True),
+               ("vocabulary.txt", False), ("vocabulary.json", False), ("preprocessor_config.json", False)]
+
+
+def ensure_model(size, log=lambda s: None, check=None):
+    """baixa o modelo de legenda (uma vez) mostrando o progresso; retoma se cair"""
+    import urllib.request
+    import urllib.error
+    repo = MODEL_REPOS.get(size, MODEL_REPOS["small"])
+    mdir = APP_DIR / "modelos" / size
+    mdir.mkdir(parents=True, exist_ok=True)
+    if (mdir / ".completo").exists():
+        return str(mdir)
+    log(f"Baixando a IA de legenda '{size}' (só na primeira vez)...")
+    for name, required in MODEL_FILES:
+        dst = mdir / name
+        if dst.exists():
+            continue
+        url = f"https://huggingface.co/{repo}/resolve/main/{name}"
+        part = dst.with_suffix(dst.suffix + ".part")
+        for attempt in range(5):
+            if check:
+                check()
+            have = part.stat().st_size if part.exists() else 0
+            req = urllib.request.Request(url, headers={"User-Agent": "Clipado/3",
+                                                       **({"Range": f"bytes={have}-"} if have else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    total = int(r.headers.get("Content-Length") or 0) + (have if r.status == 206 else 0)
+                    if r.status == 200 and have:
+                        have = 0
+                    mode = "ab" if have else "wb"
+                    got, last = have, -1
+                    with open(part, mode) as f:
+                        while True:
+                            if check:
+                                check()
+                            chunk = r.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            got += len(chunk)
+                            if total > 20e6:
+                                pct = int(got * 100 / total)
+                                if pct // 5 != last:
+                                    last = pct // 5
+                                    log(f"   IA de legenda: {pct}% ({got / 1e6:.0f} de {total / 1e6:.0f} MB)")
+                os.replace(part, dst)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 404 and not required:
+                    break
+                if e.code == 416:       # já completo
+                    os.replace(part, dst)
+                    break
+                if attempt == 4:
+                    raise RuntimeError(f"Não consegui baixar a IA de legenda ({name}: HTTP {e.code}).")
+            except Cancelled:
+                raise
+            except Exception as e:
+                if attempt == 4:
+                    raise RuntimeError(f"Não consegui baixar a IA de legenda ({name}): {e}")
+                log(f"   conexão caiu, tentando de novo... ({type(e).__name__})")
+                time.sleep(3)
+    (mdir / ".completo").write_text("ok")
+    log("   IA de legenda pronta.")
+    return str(mdir)
+
+
 class Transcriber:
     _cache = {}
 
-    def __init__(self, size, lang, log):
+    def __init__(self, size, lang, log, gpu=False, check=None):
         self.size, self.lang, self.log = size, (lang or None), log
+        self.gpu, self.check = gpu, check
 
-    def _model(self, device=None):
+    def _model(self, device):
         key = (self.size, device)
         if key in Transcriber._cache:
             return Transcriber._cache[key]
+        path = ensure_model(self.size, self.log, self.check)
         from faster_whisper import WhisperModel
-        if device is None:
-            try:
-                self.log(f"Carregando IA de legenda ({self.size}; na 1ª vez baixa o modelo)...")
-                m = WhisperModel(self.size, device="cuda", compute_type="float16")
-                m._dev = "cuda"
-            except Exception:
-                m = WhisperModel(self.size, device="cpu", compute_type="int8")
-                m._dev = "cpu"
+        self.log(f"Carregando IA de legenda ({'placa de vídeo' if device == 'cuda' else 'processador'})...")
+        if device == "cuda":
+            m = WhisperModel(path, device="cuda", compute_type="float16")
         else:
-            m = WhisperModel(self.size, device="cpu", compute_type="int8")
-            m._dev = "cpu"
+            m = WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=max(1, (os.cpu_count() or 4)))
         Transcriber._cache[key] = m
         return m
 
@@ -521,15 +588,17 @@ class Transcriber:
             if t1:
                 cmd += ["-t", f"{t1 - t0:.3f}"]
             run(cmd + ["-vn", "-ac", "1", "-ar", "16000", wav])
-            m = self._model()
-            try:
-                words = self._do(m, wav)
-            except Exception:
-                if getattr(m, "_dev", "cpu") != "cuda":
+            total = probe(wav)["duration"] or 1.0
+            words = None
+            if self.gpu:
+                try:
+                    words = self._do(self._model("cuda"), wav, total)
+                except Cancelled:
                     raise
-                self.log("   GPU falhou na legenda, usando CPU...")
-                Transcriber._cache[(self.size, None)] = self._model("cpu")
-                words = self._do(Transcriber._cache[(self.size, None)], wav)
+                except Exception as e:
+                    self.log(f"   placa de vídeo não funcionou para a legenda ({type(e).__name__}); usando o processador.")
+            if words is None:
+                words = self._do(self._model("cpu"), wav, total)
         finally:
             try:
                 os.remove(wav)
@@ -540,16 +609,22 @@ class Transcriber:
             w["e"] = round(w["e"] + t0, 3)
         return words
 
-    def _do(self, model, wav):
+    def _do(self, model, wav, total):
         segments, _ = model.transcribe(wav, language=self.lang, word_timestamps=True,
                                        vad_filter=True, beam_size=5,
                                        condition_on_previous_text=False)
-        out = []
+        out, last = [], -1
         for s in segments:
+            if self.check:
+                self.check()
             for j, w in enumerate(s.words or []):
                 if w.word.strip():
                     out.append({"s": float(w.start), "e": float(w.end), "w": w.word.strip(),
                                 "first": j == 0})
+            pct = int(min(100, s.end * 100 / total))
+            if pct // 25 != last and pct < 100:
+                last = pct // 25
+                self.log(f"   legenda {pct}%")
         return out
 
 
@@ -746,7 +821,7 @@ def color_filter(color):
 
 
 def video_filter(layout, vw, vh, W, H, fps, ass_name=None, color=None, fx=None, out_dur=None):
-    split = float(layout.get("split", 0.32))
+    split = float(layout.get("split", 0.30))
     cam_h = _even(H * split)
     game_h = H - cam_h
     game_rect = layout.get("game") or default_game_rect(vw, vh, W, game_h)
@@ -1203,25 +1278,39 @@ def run_job(p, ui):
         c["seg"] = seg
         ui.progress(32 + 23 * (i + 1) / len(cands))
 
+    import autolayout
+    split = float(p.get("split") or autolayout.CAM_SHARE)
     key = safe_name(meta["streamer"] or "padrao")
     layouts = cfg.setdefault("layouts", {})
     saved = layouts.get(key)
-    if saved and p.get("use_saved_layout", True):
-        layout = saved
-        log(f"   usando o layout salvo de {meta['streamer'] or 'padrão'}.")
-    else:
+    log("Procurando a câmera do streamer e a área do jogo...")
+    cam = None
+    try:
+        cam = autolayout.detect_camera([(c["seg"], 0.0, probe(c["seg"])["duration"]) for c in cands], log,
+                                       split=split)
+    except Exception as e:
+        log(f"   detecção automática falhou ({type(e).__name__}).")
+    if cam is None and saved and saved.get("cam"):
+        cam = saved["cam"]
+        log("   usando a câmera salva desse streamer.")
+    layout = {"cam": cam, "game": None, "split": split}
+    if p.get("review_layout"):
         png = work / "quadro.png"
         c0 = cands[0]
         extract_frame(c0["seg"], c0["peak"] - c0["lo"], png)
-        layout = ui.ask_layout(str(png), saved)
-        if layout is None:
+        got = ui.ask_layout(str(png), layout)
+        if got is None:
             raise Cancelled()
-        layouts[key] = layout
+        layout = got
+    if layout.get("cam"):
+        layouts[key] = {"cam": layout["cam"], "game": None, "split": split}
         save_config(cfg)
+    check()
 
-    trans = Transcriber(p.get("model", "small"), p.get("lang"), log) if p.get("subs", True) else None
+    trans = Transcriber(p.get("model", "small"), p.get("lang"), log, gpu=bool((p.get("export") or {}).get("gpu")),
+                        check=check) if p.get("subs", True) else None
     style = dict(DEFAULT_STYLE, **(cfg.get("style") or {}), **(p.get("style") or {}))
-    style["y"] = float(layout.get("split", 0.32)) if style.get("y_auto", True) else style["y"]
+    style["y"] = float(layout.get("split", 0.30)) if style.get("y_auto", True) else style["y"]
     pids = []
     for idx, c in enumerate(cands, 1):
         check()
@@ -1233,6 +1322,14 @@ def run_job(p, ui):
             words = trans.transcribe(seg)
         off = c["lo"]
         t_in, t_out = refine_window(c["kind"], c["peak"] - off, dur, words, 0.0, sinfo["duration"])
+        clip_layout = dict(layout)
+        if not p.get("review_layout") or not layout.get("game"):
+            try:
+                g = autolayout.detect_game(seg, t_in, t_out, layout.get("cam"), sinfo["width"] or 1920,
+                                           sinfo["height"] or 1080, split=split)
+                clip_layout["game"] = g
+            except Exception:
+                pass
         hook_text = random.choice(HOOKS_SEM_CONTEXTO) if c["kind"] == "sem_contexto" else ""
         game = game_at(info, c["peak"]) if info else ""
         game = (p.get("game") or "").strip() or game or meta.get("game", "")
@@ -1243,7 +1340,7 @@ def run_job(p, ui):
             "segment": "segment.mp4", "seg_dur": sinfo["duration"],
             "width": sinfo["width"], "height": sinfo["height"], "fps": sinfo["fps"],
             "t_in": t_in, "t_out": t_out, "orig_in": t_in, "orig_out": t_out,
-            "layout": dict(layout), "words": words, "style": dict(style),
+            "layout": clip_layout, "words": words, "style": dict(style),
             "hook": {"enabled": bool(hook_text and p.get("hook", True)), "text": hook_text,
                      "bg": "#FCF6F0", "color": "#161210"},
             "audio": dict(DEFAULT_AUDIO), "export": dict(DEFAULT_EXPORT, **(p.get("export") or {})),
@@ -1253,6 +1350,7 @@ def run_job(p, ui):
             "created": time.time(), "exported": None,
         }
         save_project(proj)
+        log(f"   corte pronto: {hms(off + t_in)} → {hms(off + t_out)} ({t_out - t_in:.0f}s)")
         make_strip_assets(seg, pdir, sinfo["duration"])
         refresh_poster(proj)
         pids.append(c["pid"])

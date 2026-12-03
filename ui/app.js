@@ -219,7 +219,7 @@ $("#btnGenerate").onclick = async () => {
     [isUrl ? "url" : "file"]: src,
     n_clips: +$("#nCount").value, duration: +$("#nDur").value, mode: segGet("#nMode"),
     use_chat: $("#nChat").checked, fast: $("#nFast").checked, subs: $("#nSubs").checked, hook: $("#nHook").checked,
-    use_saved_layout: $("#nSavedLayout").checked, auto_export: $("#nAuto").checked,
+    review_layout: $("#nReview").checked, auto_export: $("#nAuto").checked,
     model: $("#nModel").value, cookies: $("#nCookies").value, lang: $("#nLang").value || null, manual: $("#nManual").value,
     streamer: $("#nStreamer").value, date: $("#nDate").value, game: multi ? "" : $("#nGame").value,
     export: {quality: $("#nQuality").value, fps: 60, gpu: !!S.cfg?.last?.export?.gpu},
@@ -246,7 +246,7 @@ async function pollJob() {
 /* ============================== editor de retângulos ============================== */
 class RectEditor {
   constructor(canvas, onChange) {
-    this.c = canvas; this.x = canvas.getContext("2d"); this.L = {cam: null, game: null, split: 0.32};
+    this.c = canvas; this.x = canvas.getContext("2d"); this.L = {cam: null, game: null, split: 0.30};
     this.active = "cam"; this.src = null; this.sw = 16; this.sh = 9; this.onChange = onChange; this.drag = null;
     canvas.addEventListener("pointerdown", e => this.down(e));
     window.addEventListener("pointermove", e => this.move(e));
@@ -333,7 +333,7 @@ function drawCover(ctx, src, vw, vh, r, dx, dy, dw, dh) {
 function compose(ctx, W, H, src, vw, vh, L, filt = "") {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
   if (!src || !vw) return;
-  const camH = Math.round(H * (L.split || 0.32)), gameH = H - camH;
+  const camH = Math.round(H * (L.split || 0.30)), gameH = H - camH;
   ctx.save(); ctx.filter = filt || "none";
   drawCover(ctx, src, vw, vh, L.game || defaultGameRect(vw, vh, W, gameH), 0, camH, W, gameH);
   if (L.cam) drawCover(ctx, src, vw, vh, L.cam, 0, 0, W, camH);
@@ -432,7 +432,7 @@ async function openProject(id) {
   let p; try { p = await api("/api/project/" + id); } catch (e) { return toast(e.message); }
   pause();
   S.P = p; S.dirty = false;
-  p.layout ??= {}; p.layout.split ??= 0.32;
+  p.layout ??= {}; p.layout.split ??= 0.30;
   p.style = {...S.defaults.style, ...p.style}; p.audio = {...S.defaults.audio, ...p.audio}; p.export = {...S.defaults.export, ...p.export};
   p.hook ??= {enabled: false, text: ""}; p.post ??= {};
   p.color = {...S.defaults.color, ...p.color}; p.fx = {...S.defaults.fx, ...p.fx};
@@ -858,8 +858,8 @@ function openLayoutModal(req) {
   $("#lmSaved").classList.toggle("hidden", !req.saved);
   const img = new Image();
   img.onload = () => {
-    LME.L = req.saved ? {...req.saved} : {cam: null, game: null, split: 0.32};
-    $("#lmSplit").value = LME.L.split || 0.32; $("#lmSplitV").textContent = pct(LME.L.split || 0.32);
+    LME.L = req.saved ? {...req.saved} : {cam: null, game: null, split: 0.30};
+    $("#lmSplit").value = LME.L.split || 0.30; $("#lmSplitV").textContent = pct(LME.L.split || 0.30);
     LME.setSource(img, img.naturalWidth, img.naturalHeight); LM.img = img; drawLmPrev();
   };
   img.src = req.img;
@@ -875,7 +875,7 @@ $("#lmSaved").onclick = () => { LME.L = {...S.lmReq.saved}; LME.draw(); drawLmPr
 function closeLm(layout) { api("/api/job/layout", {layout}); $("#lm").classList.add("hidden"); LM.open = false; setTimeout(() => S.lmReq = null, 1500); }
 $("#lmOk").onclick = () => {
   if (!LME.L.cam && !confirm("Você não marcou a câmera. Continuar sem câmera (fundo desfocado em cima)?")) return;
-  closeLm({cam: LME.L.cam, game: LME.L.game, split: LME.L.split || 0.32});
+  closeLm({cam: LME.L.cam, game: LME.L.game, split: LME.L.split || 0.30});
 };
 $("#lmCancel").onclick = () => closeLm(null);
 window.addEventListener("resize", () => { if (LM.open) { LME.fit(); LME.draw(); } if (S.pane === "enquadrar") { FE.fit(); FE.draw(); } });
@@ -892,7 +892,7 @@ window.addEventListener("resize", () => { if (LM.open) { LME.fit(); LME.draw(); 
     if (l.duration) { $("#nDur").value = l.duration; }
     $("#nDurV").textContent = $("#nDur").value + " s";
     if (l.mode) { segSet("#nMode", l.mode); $("#nModeHint").textContent = MODE_HINT[l.mode]; }
-    const chk = {use_chat: "#nChat", fast: "#nFast", subs: "#nSubs", hook: "#nHook", use_saved_layout: "#nSavedLayout", auto_export: "#nAuto"};
+    const chk = {use_chat: "#nChat", fast: "#nFast", subs: "#nSubs", hook: "#nHook", review_layout: "#nReview", auto_export: "#nAuto"};
     for (const [k, sel] of Object.entries(chk)) if (k in l) $(sel).checked = !!l[k];
     if (l.model) $("#nModel").value = l.model;
     if (l.cookies) $("#nCookies").value = l.cookies;
