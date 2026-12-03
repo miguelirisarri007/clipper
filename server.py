@@ -29,6 +29,8 @@ class Job:
         self.progress = 0
         self.log = []
         self.layout_req = None
+        self.moments_req = None
+        self.moments_res = None
         self.layout_ev = threading.Event()
         self.layout_res = None
         self.cancel = threading.Event()
@@ -37,7 +39,7 @@ class Job:
 
     def state(self):
         return {"running": self.running, "progress": round(self.progress, 1), "log": self.log[-400:],
-                "layout_req": self.layout_req, "result": self.result, "error": self.error}
+                "layout_req": self.layout_req, "moments_req": self.moments_req, "result": self.result, "error": self.error}
 
     def start(self, params):
         with self.lock:
@@ -69,6 +71,14 @@ class Job:
                 job.layout_req = None
                 return job.layout_res
 
+            def ask_moments(self, req):
+                job.layout_ev.clear()
+                job.moments_req = req
+                while not job.layout_ev.wait(0.25):
+                    self.check()
+                job.moments_req = None
+                return job.moments_res
+
         try:
             self.result = core.run_job(params, UI())
             if params.get("auto_export"):
@@ -85,6 +95,7 @@ class Job:
         finally:
             self.running = False
             self.layout_req = None
+            self.moments_req = None
 
 
 JOB = Job()
@@ -289,6 +300,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/job/cancel":
                 JOB.cancel.set()
+                return self._json({"ok": True})
+            if path == "/api/job/moments":
+                JOB.moments_res = b.get("selected")
+                JOB.layout_ev.set()
                 return self._json({"ok": True})
             if path == "/api/job/layout":
                 JOB.layout_res = b.get("layout")

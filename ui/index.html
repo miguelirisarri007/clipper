@@ -107,6 +107,9 @@
           <label class="sw"><input type="checkbox" id="nSubs" checked><span></span>Gerar legendas automáticas</label>
           <label class="sw"><input type="checkbox" id="nHook" checked><span></span>Frase-gancho nos "sem contexto"</label>
           <label class="sw"><input type="checkbox" id="nReview"><span></span>Revisar câmera/jogo antes de gerar</label>
+          <label class="sw"><input type="checkbox" id="nChoose"><span></span>Escolher os momentos antes de gerar</label>
+          <label class="sw"><input type="checkbox" id="nScenes" checked><span></span>Detectar ação no jogo (imagem)</label>
+          <label class="sw"><input type="checkbox" id="nSpread" checked><span></span>Espalhar os cortes pela live toda</label>
           <label class="sw"><input type="checkbox" id="nAuto"><span></span>Exportar tudo automaticamente</label>
         </div>
         <div class="grid4">
@@ -406,6 +409,24 @@
     <div class="modal-f">
       <button class="btn ghost" id="lmCancel">Cancelar geração</button>
       <button class="btn primary" id="lmOk">Confirmar</button>
+    </div>
+  </div>
+</div>
+
+<!-- escolher momentos -->
+<div class="modal hidden" id="mm">
+  <div class="modal-box wide">
+    <div class="modal-h row">
+      <div class="grow"><h2>Escolha os momentos</h2>
+      <p class="muted">A curva mostra a ação da live inteira. Os melhores já vêm marcados. Clique num card para marcar/desmarcar, ou clique na curva para adicionar um momento.</p></div>
+      <div class="legend"><span><i class="lg best"></i>Melhores</span><span><i class="lg sc"></i>Sem contexto</span></div>
+    </div>
+    <div class="curve-wrap"><canvas id="mmCurve" height="120"></canvas><div class="curve-tip hidden" id="mmTip"></div></div>
+    <div class="mm-grid" id="mmGrid"></div>
+    <div class="modal-f">
+      <span class="muted grow" id="mmInfo"></span>
+      <button class="btn ghost" id="mmCancel">Cancelar geração</button>
+      <button class="btn primary" id="mmOk">Gerar cortes</button>
     </div>
   </div>
 </div>

@@ -359,29 +359,97 @@ def ytdlp_download(url, outdir, fmt, name, log, ranges=None, check=None):
     return done[0]
 
 
-def get_chat(url, workdir, log, check=None):
-    cache = Path(workdir) / "chat.json"
+def _yt_text(runs):
+    out = []
+    for r in runs or []:
+        if "text" in r:
+            out.append(r["text"])
+        elif "emoji" in r:
+            eid = r["emoji"].get("emojiId", "")
+            out.append(eid if len(eid) <= 4 else (r["emoji"].get("shortcuts") or [""])[0])
+    return "".join(out)
+
+
+def parse_youtube_live_chat(path):
+    """<id>.live_chat.json do yt-dlp -> [(t, texto, pago)]"""
+    msgs = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            rep = obj.get("replayChatItemAction", {})
+            try:
+                t = int(rep.get("videoOffsetTimeMsec", obj.get("videoOffsetTimeMsec"))) / 1000
+            except (TypeError, ValueError):
+                continue
+            for act in rep.get("actions", []):
+                item = act.get("addChatItemAction", {}).get("item", {})
+                r = item.get("liveChatTextMessageRenderer")
+                paid = False
+                if not r:
+                    r = item.get("liveChatPaidMessageRenderer") or item.get("liveChatPaidStickerRenderer")
+                    paid = bool(r)
+                if not r and item.get("liveChatMembershipItemRenderer"):
+                    r, paid = item["liveChatMembershipItemRenderer"], True
+                if r:
+                    msgs.append((t, _yt_text(r.get("message", {}).get("runs")), paid))
+    msgs.sort()
+    return msgs
+
+
+def get_chat(url, workdir, log, check=None, site=""):
+    """[(t, texto, pago)]. YouTube pelo yt-dlp (usa o login do navegador); Twitch/outros pelo chat-downloader"""
+    cache = Path(workdir) / "chat2.json"
     if cache.exists():
         return [tuple(x) for x in json.loads(cache.read_text(encoding="utf-8"))]
     msgs = []
-    try:
-        from chat_downloader import ChatDownloader
-        log("Baixando o chat (pode demorar em lives longas)...")
-        for i, m in enumerate(ChatDownloader().get_chat(url)):
-            if check and i % 200 == 0:
-                check()
-            t = m.get("time_in_seconds")
-            if t is None or t < 0:
-                continue
-            msgs.append((float(t), str(m.get("message") or "")))
-            if i and i % 5000 == 0:
-                log(f"   {i} mensagens... ({hms(t)})")
-    except Cancelled:
-        raise
-    except Exception as e:
-        log(f"   Chat indisponível ({type(e).__name__}); usando só o áudio.")
-        return []
-    log(f"   {len(msgs)} mensagens de chat.")
+    if "youtube" in site.lower():
+        try:
+            import yt_dlp
+            log("Baixando o chat da live (pode levar alguns minutos em lives longas)...")
+            opts = dict(_ytdlp_base(log), skip_download=True, writesubtitles=True,
+                        subtitleslangs=["live_chat"], outtmpl=str(Path(workdir) / "chat.%(ext)s"))
+
+            def go():
+                with yt_dlp.YoutubeDL(opts) as y:
+                    y.download([url])
+            _with_timeout(go, None, check, "chat")
+            f = next(iter(Path(workdir).glob("chat*.live_chat.json")), None)
+            if f:
+                msgs = parse_youtube_live_chat(f)
+        except Cancelled:
+            raise
+        except Exception as e:
+            log(f"   chat pelo yt-dlp falhou ({type(e).__name__}); tentando outro jeito...")
+    if not msgs:
+        try:
+            from chat_downloader import ChatDownloader
+            if not site or "youtube" not in site.lower():
+                log("Baixando o chat (pode demorar em lives longas)...")
+            for i, m in enumerate(ChatDownloader().get_chat(url)):
+                if check and i % 200 == 0:
+                    check()
+                t = m.get("time_in_seconds")
+                if t is None or t < 0:
+                    continue
+                paid = m.get("message_type") in ("paid_message", "paid_sticker", "membership_item",
+                                                 "subscription", "resubscription", "subscription_gift",
+                                                 "mystery_subscription_gift", "bits")
+                msgs.append((float(t), str(m.get("message") or ""), bool(paid)))
+                if i and i % 5000 == 0:
+                    log(f"   {i} mensagens... ({hms(t)})")
+        except Cancelled:
+            raise
+        except Exception as e:
+            log(f"   Chat indisponível ({type(e).__name__}); usando áudio e imagem.")
+            return []
+    npaid = sum(1 for m in msgs if m[2])
+    log(f"   {len(msgs)} mensagens de chat ({npaid} doações/superchats).")
     if msgs:
         cache.write_text(json.dumps(msgs, ensure_ascii=False), encoding="utf-8")
     return msgs
@@ -431,59 +499,133 @@ def robust_z(x):
     return (x - med) / (np.median(np.abs(x - med)) * 1.4826 + 1e-6)
 
 
-def _has_word(text, words):
-    t = " " + text.lower() + " "
-    for w in words:
-        if set(w) == {"?"}:
-            if w in t:
-                return True
-        elif re.search(r"(?<![a-zà-ú])" + re.escape(w) + r"(?![a-zà-ú])", t):
-            return True
-    return False
+HYPE_RE = re.compile(
+    r"(k{3,}|(?:ha){3,}|(?:rs){2,}|\blo+l\b|\blmao\b|\blul\b|omegalul|kekw|\bpog\w*|"
+    r"\bclip(?:a|ar|ou|it|ped)?\b|caralho|car[ai]i+|insano|nossa+|que isso|meu deus|\bmds\b|"
+    r"absurdo|brabo|monstro|\bslk\b|\bpqp\b|socorro|morri|\bwtf\b|\bomg\b|\bw{2,}\b|"
+    r"😂|🤣|💀|🔥|😱|😭|🤯)", re.IGNORECASE)
+CONFUSION_RE = re.compile(
+    r"(\?{2,}|^\s*\?\s*$|\boq\b|o que\b|\bq isso\b|\bwhat\b|\bhuh\b|\bh[ãa]\b|\bu[ée]\b|"
+    r"entendi nada|n[ãa]o entendi|como assim|explica|contexto|🤨|🧐|❓)", re.IGNORECASE)
 
 
-def chat_curve(msgs, n, delay, words):
-    c = np.zeros(n, dtype=np.float32)
-    for t, txt in msgs:
+def chat_curves(msgs, n, delay):
+    """hype, confusão e doações por segundo (o chat reage alguns segundos depois do lance)"""
+    hype = np.zeros(n, dtype=np.float32)
+    conf = np.zeros(n, dtype=np.float32)
+    paid = np.zeros(n, dtype=np.float32)
+    for m in msgs:
+        t, txt = m[0], m[1] or ""
         i = int(t - delay)
         if 0 <= i < n:
-            c[i] += 1.0 + (1.5 if _has_word(txt, words) else 0.0)
-    return c
+            hype[i] += 3.0 if HYPE_RE.search(txt) else 1.0
+            if CONFUSION_RE.search(txt):
+                conf[i] += 3.0
+        j = int(t)
+        if len(m) > 2 and m[2] and 0 <= j < n:
+            paid[j] += 1.0
+    return hype, conf, paid
 
 
-def build_scores(n, msgs, energy, delay=6):
+def scene_curve(path, n, log=None, check=None, lowres=True):
+    """cortes de cena por segundo (explosões, batidas, câmera virando rápido)"""
+    if lowres:
+        vf = "fps=4,scale=160:-2,select='gt(scene,0.3)',showinfo"
+        pre = []
+    else:   # vídeo grande: só quadros-chave (o encoder põe quadro-chave nas trocas de cena)
+        vf = "scale=160:-2,select='gt(scene,0.25)',showinfo"
+        pre = ["-skip_frame", "nokey"]
+    cmd = [ffmpeg_bin(), "-hide_banner", "-nostats"] + pre + ["-i", str(path), "-an", "-vf", vf,
+                                                              "-f", "null", "-"]
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+    dens = np.zeros(n, dtype=np.float32)
+    rx = re.compile(r"pts_time:([\d.]+)")
+    last = 0
+    try:
+        for line in p.stderr:
+            m = rx.search(line)
+            if m:
+                t = float(m.group(1))
+                i = int(t)
+                if 0 <= i < n:
+                    dens[i] += 1
+                if log and t - last > 1800:
+                    last = t
+                    log(f"   imagem analisada até {hms(t)}")
+            if check:
+                check()
+    except Cancelled:
+        p.kill()
+        raise
+    finally:
+        p.wait()
+    return dens
+
+
+def build_scores(n, msgs, energy, scenes=None, delay=6):
     a = np.zeros(n, dtype=np.float32)
     if energy is not None and len(energy):
         e = np.zeros(n, dtype=np.float32)
         m = min(n, len(energy))
         e[:m] = energy[:m]
         a = np.clip(robust_z(smooth(e, 3) - baseline(e, 300)), -3, 8)
+    sz = np.zeros(n, dtype=np.float32)
+    if scenes is not None and scenes.sum() > 0:
+        sc = smooth(scenes[:n] if len(scenes) >= n else np.pad(scenes, (0, n - len(scenes))), 5)
+        sz = np.clip(robust_z(sc - baseline(sc, 600)), -2, 6)
+    paid_pen = np.zeros(n, dtype=np.float32)
     if msgs:
-        hype = smooth(chat_curve(msgs, n, delay, HYPE_WORDS), 8)
-        conf = smooth(chat_curve(msgs, n, delay, CONFUSION_WORDS), 8)
+        hype, conf, paid = chat_curves(msgs, n, delay)
+        hype, conf = smooth(hype, 8), smooth(conf, 8)
         hz = np.clip(robust_z(hype / (baseline(hype, 600) + 1.0)), -3, 10)
         cz = np.clip(robust_z(conf / (baseline(conf, 600) + 1.0)), -3, 10)
-        best = 0.65 * hz + 0.35 * a
-        mystery = 0.45 * cz + 0.15 * hz + 0.40 * a
+        # doação/superchat: o alerta toca alto e o chat agradece -> não é momento bom
+        if paid.sum() > 0:   # de 10s antes até 30s depois de cada doação
+            for j in np.nonzero(paid)[0]:
+                paid_pen[max(0, j - 10):j + 30] += 1.0
+            paid_pen = np.clip(paid_pen, 0, 2)
+        best = 0.45 * hz + 0.30 * a + 0.25 * sz - 1.2 * paid_pen
+        mystery = 0.40 * cz + 0.15 * hz + 0.30 * a + 0.15 * sz - 1.2 * paid_pen
     else:
         burst = smooth(np.clip(np.diff(a, prepend=a[0]), 0, None), 4)
-        best, mystery = a, 0.6 * a + 0.4 * robust_z(burst)
+        best = 0.65 * a + 0.35 * sz
+        mystery = 0.5 * a + 0.3 * robust_z(burst) + 0.2 * sz
     return best.astype(np.float32), mystery.astype(np.float32)
 
 
-def pick_peaks(score, k, dur, taken=(), margin=30):
-    picks, n = [], len(score)
+def pick_peaks(score, k, dur, taken=(), margin=30, min_gap=None, end_margin=None):
+    """k picos bem separados; se não couber com a distância pedida, vai diminuindo"""
+    n = len(score)
     if k <= 0:
-        return picks
-    for i in np.argsort(-score):
-        i = int(i)
-        if i < min(margin, n * 0.05) or i > n - 8:
-            continue
-        if all(abs(i - p) > dur + 5 for p in list(taken) + picks):
-            picks.append(i)
-        if len(picks) >= k:
-            break
+        return []
+    end_margin = 8 if end_margin is None else end_margin
+    order = [int(i) for i in np.argsort(-score)]
+    gaps = [g for g in [min_gap, (min_gap or 0) / 2, dur + 10, dur + 5] if g]
+    picks = []
+    for gap in gaps:
+        for i in order:
+            if i < margin or i > n - end_margin:
+                continue
+            if all(abs(i - p) > gap for p in list(taken) + picks):
+                picks.append(i)
+            if len(picks) >= k:
+                return picks
     return picks
+
+
+DONATION_RE = re.compile(
+    r"(\bmandou\b|\breais\b|\bpix\b|\bdoou\b|\bdoa[çc][ãa]o\b|\bsuper ?chat\b|obrigad[oa] pel[oa]|"
+    r"valeu pel[oa]|\binscri[çc][ãa]o\b|\bmembro\b|\bsub\b|thanks? (?:for|you for) the|\bdonat|"
+    r"\bsubscrib|\bgifted\b|\bbits\b)", re.IGNORECASE)
+
+
+def is_donation_talk(words, t_in, t_out):
+    """corte que é basicamente leitura de doação/agradecimento"""
+    txt = " ".join(w["w"] for w in words if t_in <= w["s"] <= t_out)
+    hits = DONATION_RE.findall(txt)
+    nwords = max(1, len(txt.split()))
+    return len(hits) >= 3 or (len(hits) >= 2 and nwords < 60)
 
 
 # ----------------------------------------------------------------- transcrição
@@ -1195,6 +1337,67 @@ def delete_project(pid):
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ----------------------------------------------------------------- escolher momentos
+def moments_request(pool, scores, kinds, k, n, msgs, video_src, work, dur):
+    """dados para a tela 'Escolher momentos': curva de ação + candidatos com miniatura e chat"""
+    bins = 900
+    curves = {}
+    for kd in kinds:
+        sc = scores[kd][:n]
+        step = max(1, int(np.ceil(n / bins)))
+        pad = np.pad(sc, (0, step * int(np.ceil(n / step)) - n), constant_values=float(sc.min()))
+        mx = pad.reshape(-1, step).max(axis=1)
+        lo, hi = float(np.percentile(mx, 5)), float(mx.max())
+        curves[kd] = [round(float(np.clip((v - lo) / (hi - lo + 1e-6), 0, 1)), 3) for v in mx]
+    thumbs = Path(work) / "momentos"
+    thumbs.mkdir(parents=True, exist_ok=True)
+    times = np.array([m[0] for m in msgs]) if msgs else None
+    cards = []
+    for c in pool:
+        t = c["peak"]
+        sc = scores[c["kind"]]
+        hi = float(np.percentile(sc, 99.9)) + 1e-6
+        lo = float(np.percentile(sc, 50))
+        val = float(np.clip((sc[int(min(n - 1, t))] - lo) / (hi - lo), 0, 1))
+        img = thumbs / f"m_{int(t)}.jpg"
+        if video_src and not img.exists():
+            try:
+                extract_frame(video_src, t, img, 320)
+            except Exception:
+                pass
+        chat = []
+        if times is not None:
+            i0, i1 = np.searchsorted(times, t), np.searchsorted(times, t + 20)
+            seen = set()
+            cand = [m[1] for m in msgs[i0:i1] if m[1] and len(m[1]) < 70]
+            cand.sort(key=lambda x: (not HYPE_RE.search(x), len(x)))
+            for txt in cand:
+                key = txt.lower().strip()
+                if key in seen:
+                    continue
+                seen.add(key)
+                chat.append(txt)
+                if len(chat) >= 4:
+                    break
+        cards.append({"t": t, "kind": c["kind"], "score": round(val, 3), "manual": bool(c.get("manual")),
+                      "img": ("/file?p=" + __import__("urllib.parse").parse.quote(str(img))) if img.exists() else "",
+                      "chat": chat})
+    for kd in kinds:     # pré-seleciona os k melhores de cada tipo (bem espalhados)
+        lst = sorted([c for c in cards if c["kind"] == kd], key=lambda c: -c["score"])
+        chosen = []
+        for c in lst:
+            if all(abs(c["t"] - o["t"]) > max(dur + 10, n / (k * 3.0)) for o in chosen):
+                chosen.append(c)
+            if len(chosen) >= k:
+                break
+        for c in chosen:
+            c["selected"] = True
+    for c in cards:
+        c.setdefault("selected", c["manual"])
+    cards.sort(key=lambda c: c["t"])
+    return {"duration": n, "curves": curves, "cards": cards, "k": k, "kinds": kinds, "dur": dur}
+
+
 # ----------------------------------------------------------------- pipeline
 def run_job(p, ui):
     """
@@ -1235,49 +1438,98 @@ def run_job(p, ui):
     maxh = 2160 if (p.get("export") or {}).get("quality") == "4K" else 1080
     vfmt = f"bv*[height<={maxh}]+ba/b[height<={maxh}]/bv*+ba/b"
     fast = bool(url and p.get("fast"))
-    msgs = get_chat(url, work, log, check) if (url and p.get("use_chat", True)) else []
+    site = (info.get("extractor_key") or "") if info else ""
+    msgs = get_chat(url, work, log, check, site) if (url and p.get("use_chat", True)) else []
     ui.progress(10)
 
+    lowres = None
     if url:
         if fast:
             log("Baixando só o áudio para analisar a live inteira...")
             analysis_src, full_src = ytdlp_download(url, work, "ba/b", "audio", log, check=check), None
+            if p.get("scenes", True):
+                log("Baixando uma cópia leve do vídeo (144p) para achar a ação no jogo...")
+                try:
+                    lowres = ytdlp_download(url, work, "bv*[height<=240]/wv*", "leve", log, check=check)
+                except Cancelled:
+                    raise
+                except Exception as e:
+                    log(f"   cópia leve indisponível ({type(e).__name__}); seguindo sem ela.")
         else:
             log("Baixando o vídeo completo...")
             full_src = analysis_src = ytdlp_download(url, work, vfmt, "video", log, check=check)
     else:
         full_src = analysis_src = src_file
-    ui.progress(28)
+    ui.progress(25)
 
-    log("Analisando volume e reação do chat...")
+    log("Analisando o volume...")
     energy = audio_energy(analysis_src, check)
     n = len(energy)
     if n < dur + 10:
         raise RuntimeError("O vídeo é mais curto que a duração do corte.")
-    best, mystery = build_scores(n, msgs, energy)
+    scenes = None
+    if p.get("scenes", True):
+        log("Analisando a ação no jogo (cortes de cena)...")
+        try:
+            if lowres:
+                scenes = scene_curve(lowres, n, log, check, lowres=True)
+            elif full_src:
+                scenes = scene_curve(full_src, n, log, check, lowres=False)
+        except Cancelled:
+            raise
+        except Exception as e:
+            log(f"   análise de imagem falhou ({type(e).__name__}).")
+    if msgs:
+        log("Analisando a reação do chat...")
+    best, mystery = build_scores(n, msgs, energy, scenes)
+    ui.progress(32)
+
     mode, k = p.get("mode", "melhores"), int(p["n_clips"])
-    cands = [{"kind": "melhor", "peak": float(t)} for t in (p.get("manual") or []) if 0 <= t < n]
-    if mode in ("melhores", "ambos"):
-        for i in pick_peaks(best, k, dur, [c["peak"] for c in cands]):
-            cands.append({"kind": "melhor", "peak": float(i)})
-    if mode in ("sem_contexto", "ambos"):
-        for i in pick_peaks(mystery, k, dur, [c["peak"] for c in cands]):
-            cands.append({"kind": "sem_contexto", "peak": float(i)})
-    if not cands:
-        raise RuntimeError("Não encontrei momentos. Tente diminuir a duração.")
-    cands.sort(key=lambda c: (c["kind"] != "melhor", c["peak"]))
-    log(f"   {len(cands)} momentos: " + ", ".join(hms(c["peak"]) for c in cands))
-    for c in cands:
+    margin = end_margin = int(min(180, max(8, n * 0.05)))         # pula abertura e despedida
+    spread = max(dur + 10, n / (k * 3.0)) if p.get("spread", True) else dur + 5
+    kinds = [kd for kd, on in (("melhor", mode in ("melhores", "ambos")),
+                               ("sem_contexto", mode in ("sem_contexto", "ambos"))) if on]
+    scores = {"melhor": best, "sem_contexto": mystery}
+    manual = [{"kind": "melhor", "peak": float(t), "manual": True} for t in (p.get("manual") or []) if 0 <= t < n]
+
+    if p.get("choose_moments"):
+        # o usuário escolhe na tela "Escolher momentos"
+        pool = list(manual)
+        for kd in kinds:
+            for i in pick_peaks(scores[kd], max(8, k * 3), dur, [c["peak"] for c in pool], margin,
+                                max(dur + 10, n / (k * 8.0)), end_margin):
+                pool.append({"kind": kd, "peak": float(i)})
+        req = moments_request(pool, scores, kinds, k, n, msgs, lowres or full_src, work, dur)
+        chosen = ui.ask_moments(req)
+        if chosen is None:
+            raise Cancelled()
+        queue = [{"kind": c.get("kind", "melhor"), "peak": float(c["t"]), "manual": True} for c in chosen]
+        spares = []
+        if not queue:
+            raise RuntimeError("Nenhum momento escolhido.")
+    else:
+        queue, spares = list(manual), []
+        for kd in kinds:
+            got = pick_peaks(scores[kd], k + max(3, k), dur, [c["peak"] for c in queue + spares], margin,
+                             spread, end_margin)
+            queue += [{"kind": kd, "peak": float(i)} for i in got[:k]]
+            spares += [{"kind": kd, "peak": float(i)} for i in got[k:]]
+    queue.sort(key=lambda c: (c["kind"] != "melhor", c["peak"]))
+    log(f"   {len(queue)} momentos: " + ", ".join(hms(c["peak"]) for c in queue))
+
+    def window(c):
         c["lo"] = max(0.0, c["peak"] - dur - 10)
         c["hi"] = min(float(n), c["peak"] + dur * 0.7 + 10)
-    ui.progress(32)
 
     batch = datetime.now().strftime("%Y%m%d%H%M%S")
     PROJ_DIR.mkdir(parents=True, exist_ok=True)
-    log("Preparando os trechos...")
-    for i, c in enumerate(cands):
-        check()
-        c["pid"] = f"{batch}_{i + 1:02d}_{uuid.uuid4().hex[:4]}"
+    counter = {"i": 0}
+
+    def prepare(c):
+        """baixa/corta o trecho do momento"""
+        window(c)
+        counter["i"] += 1
+        c["pid"] = f"{batch}_{counter['i']:02d}_{uuid.uuid4().hex[:4]}"
         pdir = PROJ_DIR / c["pid"]
         pdir.mkdir(parents=True, exist_ok=True)
         seg = pdir / "segment.mp4"
@@ -1294,7 +1546,12 @@ def run_job(p, ui):
                  "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-ar", "48000",
                  "-af", "aresample=async=1:first_pts=0", "-movflags", "+faststart", str(seg)])
         c["seg"] = seg
-        ui.progress(32 + 23 * (i + 1) / len(cands))
+
+    log("Preparando os trechos...")
+    for i, c in enumerate(queue):
+        check()
+        prepare(c)
+        ui.progress(32 + 20 * (i + 1) / len(queue))
 
     import autolayout
     split = float(p.get("split") or autolayout.CAM_SHARE)
@@ -1304,7 +1561,7 @@ def run_job(p, ui):
     log("Procurando a câmera do streamer e a área do jogo...")
     cam = None
     try:
-        cam = autolayout.detect_camera([(c["seg"], 0.0, probe(c["seg"])["duration"]) for c in cands], log,
+        cam = autolayout.detect_camera([(c["seg"], 0.0, probe(c["seg"])["duration"]) for c in queue], log,
                                        split=split)
     except Exception as e:
         import traceback
@@ -1316,7 +1573,7 @@ def run_job(p, ui):
     layout = {"cam": cam, "game": None, "split": split}
     if p.get("review_layout"):
         png = work / "quadro.png"
-        c0 = cands[0]
+        c0 = queue[0]
         extract_frame(c0["seg"], c0["peak"] - c0["lo"], png)
         got = ui.ask_layout(str(png), layout)
         if got is None:
@@ -1332,16 +1589,32 @@ def run_job(p, ui):
     style = dict(DEFAULT_STYLE, **(cfg.get("style") or {}), **(p.get("style") or {}))
     style["y"] = float(layout.get("split", 0.30)) if style.get("y_auto", True) else style["y"]
     pids = []
-    for idx, c in enumerate(cands, 1):
+    total = len(queue)
+    work_list = list(queue)
+    idx = 0
+    while work_list:
         check()
+        c = work_list.pop(0)
+        if "seg" not in c:
+            log(f"   preparando o momento reserva {hms(c['peak'])}...")
+            prepare(c)
         pdir, seg = PROJ_DIR / c["pid"], c["seg"]
         sinfo = probe(seg)
         words = []
         if trans:
-            log(f"[{idx}/{len(cands)}] Gerando legenda de {hms(c['peak'])}...")
+            log(f"[{idx + 1}/{total}] Gerando legenda de {hms(c['peak'])}...")
             words = trans.transcribe(seg)
         off = c["lo"]
         t_in, t_out = refine_window(c["kind"], c["peak"] - off, dur, words, 0.0, sinfo["duration"])
+        if words and not c.get("manual") and is_donation_talk(words, t_in, t_out):
+            rep = next((x for x in spares if x["kind"] == c["kind"]), None)
+            if rep:
+                spares.remove(rep)
+                log(f"   {hms(c['peak'])} é só leitura de doação/agradecimento; trocando por {hms(rep['peak'])}.")
+                shutil.rmtree(pdir, ignore_errors=True)
+                work_list.insert(0, rep)
+                continue
+        idx += 1
         clip_layout = dict(layout)
         if not p.get("review_layout") or not layout.get("game"):
             try:
@@ -1374,6 +1647,6 @@ def run_job(p, ui):
         make_strip_assets(seg, pdir, sinfo["duration"])
         refresh_poster(proj)
         pids.append(c["pid"])
-        ui.progress(55 + 45 * idx / len(cands))
+        ui.progress(52 + 48 * idx / total)
     log(f"\nPRONTO! {len(pids)} cortes criados. Abra a Biblioteca ou o Editor para ajustar.")
     return {"batch": batch, "projects": pids}

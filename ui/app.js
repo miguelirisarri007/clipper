@@ -219,7 +219,7 @@ $("#btnGenerate").onclick = async () => {
     [isUrl ? "url" : "file"]: src,
     n_clips: +$("#nCount").value, duration: +$("#nDur").value, mode: segGet("#nMode"),
     use_chat: $("#nChat").checked, fast: $("#nFast").checked, subs: $("#nSubs").checked, hook: $("#nHook").checked,
-    review_layout: $("#nReview").checked, auto_export: $("#nAuto").checked,
+    review_layout: $("#nReview").checked, choose_moments: $("#nChoose").checked, scenes: $("#nScenes").checked, spread: $("#nSpread").checked, auto_export: $("#nAuto").checked,
     model: $("#nModel").value, cookies: $("#nCookies").value, lang: $("#nLang").value || null, manual: $("#nManual").value,
     streamer: $("#nStreamer").value, date: $("#nDate").value, game: multi ? "" : $("#nGame").value,
     export: {quality: $("#nQuality").value, fps: 60, gpu: !!S.cfg?.last?.export?.gpu},
@@ -238,6 +238,7 @@ async function pollJob() {
   $("#btnGenerate").disabled = j.running; $("#btnRunCancel").classList.toggle("hidden", !j.running);
   $("#btnGenerate").innerHTML = j.running ? "Gerando…" : '<i data-i="spark"></i> Gerar cortes'; icons($("#btnGenerate"));
   if (j.layout_req && !S.lmReq) openLayoutModal(j.layout_req);
+  if (j.moments_req && !MM.open) openMoments(j.moments_req);
   if (j.running) return setTimeout(pollJob, 700);
   if (was && j.result) { S.lastResult = j.result; $("#btnRunOpen").classList.remove("hidden"); toast(`${j.result.projects.length} cortes prontos!`); loadLib(); }
   if (was && j.error) toast("Erro: " + j.error.split("\n")[0]);
@@ -880,6 +881,79 @@ $("#lmOk").onclick = () => {
 $("#lmCancel").onclick = () => closeLm(null);
 window.addEventListener("resize", () => { if (LM.open) { LME.fit(); LME.draw(); } if (S.pane === "enquadrar") { FE.fit(); FE.draw(); } });
 
+/* ============================== escolher momentos ============================== */
+const MM = {open: false, req: null, hover: -1};
+function openMoments(req) {
+  MM.open = true; MM.req = req; req.cards.forEach((c, i) => c.i = i);
+  $("#mm").classList.remove("hidden");
+  renderMomentCards(); setTimeout(drawCurve, 30);
+}
+function renderMomentCards() {
+  const r = MM.req;
+  $("#mmGrid").innerHTML = r.cards.map(c => `<div class="mcard ${c.selected ? "on" : ""}" data-i="${c.i}">
+    <div class="th" style="${c.img ? `background-image:url('${c.img}')` : ""}">
+      <span class="kd ${c.kind === "sem_contexto" ? "sc" : ""}">${c.manual ? "manual" : c.kind === "sem_contexto" ? "sem contexto" : "melhor"}</span>
+      <span class="ck">${c.selected ? "✓" : ""}</span><span class="tm">${hms(c.t)}</span></div>
+    <div class="bd"><div class="sbar"><div style="width:${Math.round(c.score * 100)}%"></div></div>
+      ${c.chat.length ? `<div class="chat">${c.chat.map(m => `<span>${esc(m)}</span>`).join("")}</div>` : '<div class="nochat">sem mensagens no chat aqui</div>'}</div></div>`).join("");
+  $$("#mmGrid .mcard").forEach(el => {
+    const c = r.cards[+el.dataset.i];
+    el.onclick = () => { c.selected = !c.selected; renderMomentCards(); drawCurve(); };
+    el.onmouseenter = () => { MM.hover = c.i; drawCurve(); };
+    el.onmouseleave = () => { MM.hover = -1; drawCurve(); };
+  });
+  const n = r.cards.filter(c => c.selected).length;
+  $("#mmInfo").textContent = `${n} momento${n === 1 ? "" : "s"} marcado${n === 1 ? "" : "s"} · cada corte com ~${r.dur}s`;
+  $("#mmOk").textContent = `Gerar ${n} corte${n === 1 ? "" : "s"}`; $("#mmOk").disabled = !n;
+}
+function drawCurve() {
+  const cv = $("#mmCurve"), r = MM.req; if (!r) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 120;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const x = cv.getContext("2d"); x.scale(dpr, dpr); x.clearRect(0, 0, W, H);
+  const top = 10, bot = H - 18, D = r.duration;
+  x.fillStyle = "#8A7A69"; x.font = "10px Segoe UI"; x.textAlign = "center";
+  const step = D > 7200 ? 1800 : D > 1800 ? 600 : D > 600 ? 120 : 30;
+  for (let t = 0; t <= D; t += step) { const px = t / D * W; x.fillText(hms(t).replace(/^0h/, ""), px, H - 4); x.fillRect(px, bot, 1, 3); }
+  const draw = (arr, fill, stroke) => {
+    x.beginPath(); x.moveTo(0, bot);
+    arr.forEach((v, i) => x.lineTo(i / (arr.length - 1) * W, bot - v * (bot - top)));
+    x.lineTo(W, bot); x.closePath();
+    if (fill) { x.fillStyle = fill; x.fill(); }
+    if (stroke) { x.strokeStyle = stroke; x.lineWidth = 1.2; x.stroke(); }
+  };
+  if (r.curves.melhor) draw(r.curves.melhor, "rgba(114,46,2,.35)", "#722E02");
+  if (r.curves.sem_contexto) draw(r.curves.sem_contexto, null, "#161210");
+  r.cards.forEach(c => {
+    const px = c.t / D * W;
+    x.strokeStyle = c.selected ? (c.kind === "sem_contexto" ? "#161210" : "#722E02") : "rgba(22,18,16,.25)";
+    x.lineWidth = c.i === MM.hover ? 3 : c.selected ? 2 : 1;
+    x.beginPath(); x.moveTo(px, top - 4); x.lineTo(px, bot); x.stroke();
+    if (c.selected) { x.fillStyle = x.strokeStyle; x.beginPath(); x.arc(px, top - 2, 4, 0, 7); x.fill(); }
+  });
+}
+$("#mmCurve").addEventListener("mousemove", e => {
+  const r = MM.req; if (!r) return; const b = e.target.getBoundingClientRect();
+  const t = (e.clientX - b.left) / b.width * r.duration, tip = $("#mmTip");
+  tip.classList.remove("hidden"); tip.style.left = (e.clientX - b.left + 10) + "px"; tip.textContent = "adicionar " + hms(t);
+});
+$("#mmCurve").addEventListener("mouseleave", () => $("#mmTip").classList.add("hidden"));
+$("#mmCurve").addEventListener("click", e => {
+  const r = MM.req, b = e.target.getBoundingClientRect();
+  const t = Math.round((e.clientX - b.left) / b.width * r.duration);
+  const near = r.cards.find(c => Math.abs(c.t - t) < r.duration / 150);
+  if (near) { near.selected = !near.selected; }
+  else { r.cards.push({t, kind: "melhor", score: 0, manual: true, img: "", chat: [], selected: true, i: r.cards.length}); r.cards.sort((a, b) => a.t - b.t); r.cards.forEach((c, i) => c.i = i); }
+  renderMomentCards(); drawCurve();
+});
+function closeMoments(sel) {
+  api("/api/job/moments", {selected: sel}); $("#mm").classList.add("hidden");
+  setTimeout(() => { MM.open = false; MM.req = null; }, 1500);
+}
+$("#mmOk").onclick = () => closeMoments(MM.req.cards.filter(c => c.selected).map(c => ({t: c.t, kind: c.kind})));
+$("#mmCancel").onclick = () => closeMoments(null);
+window.addEventListener("resize", () => { if (MM.open) drawCurve(); });
+
 /* ============================== início ============================== */
 (async function init() {
   icons();
@@ -892,7 +966,7 @@ window.addEventListener("resize", () => { if (LM.open) { LME.fit(); LME.draw(); 
     if (l.duration) { $("#nDur").value = l.duration; }
     $("#nDurV").textContent = $("#nDur").value + " s";
     if (l.mode) { segSet("#nMode", l.mode); $("#nModeHint").textContent = MODE_HINT[l.mode]; }
-    const chk = {use_chat: "#nChat", fast: "#nFast", subs: "#nSubs", hook: "#nHook", review_layout: "#nReview", auto_export: "#nAuto"};
+    const chk = {use_chat: "#nChat", fast: "#nFast", subs: "#nSubs", hook: "#nHook", review_layout: "#nReview", choose_moments: "#nChoose", scenes: "#nScenes", spread: "#nSpread", auto_export: "#nAuto"};
     for (const [k, sel] of Object.entries(chk)) if (k in l) $(sel).checked = !!l[k];
     if (l.model) $("#nModel").value = l.model;
     if (l.cookies) $("#nCookies").value = l.cookies;

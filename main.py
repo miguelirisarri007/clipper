@@ -82,8 +82,14 @@ def selftest_job(src, n=2, dur=30, model="medium", lang="pt"):
 
         def ask_layout(self, png, saved):
             return saved
+
+        def ask_moments(self, req):
+            sel = [c for c in req["cards"] if c.get("selected")]
+            print("SELFTEST-JOB momentos sugeridos:", [(round(c["t"]), c["kind"], c["score"], c["chat"][:2]) for c in sel], flush=True)
+            return sel
     params = {"n_clips": int(n), "duration": float(dur), "mode": "ambos" if int(n) > 1 else "melhores",
               "subs": True, "model": model, "lang": lang, "fast": True, "use_chat": True, "hook": True,
+              "choose_moments": True, "scenes": True,
               "export": {"quality": "1080p", "fps": 30, "gpu": False}}
     params["url" if src.startswith("http") else "file"] = src
     try:
