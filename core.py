@@ -616,9 +616,21 @@ class Transcriber:
         return words
 
     def _do(self, model, audio, total):
-        segments, _ = model.transcribe(audio, language=self.lang, word_timestamps=True,
-                                       vad_filter=True, beam_size=5,
-                                       condition_on_previous_text=False)
+        out = self._pass(model, audio, total, strict=True)
+        if not out and float(np.abs(audio).mean()) > 0.003:
+            # som do jogo alto por cima da voz / fala repetida: tenta de novo sem filtros
+            self.log("   legenda vazia, tentando de novo com mais sensibilidade...")
+            out = self._pass(model, audio, total, strict=False)
+        return out
+
+    def _pass(self, model, audio, total, strict=True):
+        kw = dict(language=self.lang, word_timestamps=True, beam_size=5, condition_on_previous_text=False)
+        if strict:
+            kw["vad_filter"] = True
+        else:
+            kw.update(vad_filter=False, compression_ratio_threshold=None, log_prob_threshold=None,
+                      no_speech_threshold=0.9)
+        segments, _ = model.transcribe(audio, **kw)
         out, last = [], -1
         for s in segments:
             if self.check:
